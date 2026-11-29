@@ -1,0 +1,19 @@
+.product-language-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.portal-language { white-space: nowrap; }
+.portal-language[hidden] { display: none; }
+.login-card > .portal-language { margin-block-end: .75rem; }
+html[dir="rtl"] body { font-family: Tahoma, Arial, sans-serif; }
+html[dir="rtl"] .product-hero h1, html[dir="rtl"] .eyebrow { letter-spacing: normal; }
+html[dir="rtl"] .sidebar { inset: 0 0 0 auto; border-right: 0; border-left: 1px solid var(--border); }
+html[dir="rtl"] .main { margin-right: 252px; margin-left: 0; }
+html[dir="rtl"] th, html[dir="rtl"] td { text-align: start; }
+html[dir="rtl"] input:is([type="email"], [type="tel"], [type="password"], [type="url"]) { direction: ltr; }
+@media (max-width: 1100px) {
+  html[dir="rtl"] .main { margin-right: 210px; }
+}
+@media (max-width: 700px) {
+  html[dir="rtl"] .main { margin-right: 0; }
+  html[dir="rtl"] .sidebar { transform: translateX(105%); }
+  html[dir="rtl"] body.menu-open .sidebar { transform: translateX(0); }
+  .header-actions:has(.portal-language) { flex-wrap: wrap; justify-content: flex-end; }
+}
