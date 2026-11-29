@@ -48,10 +48,12 @@
     <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="stylesheet" href="/style.css?v=20261005-3" />
+    <link rel="stylesheet" href="/portal-language.css" />
   </head>
   <body>
     <section id="auth-screen" class="auth-screen" aria-labelledby="login-title">
       <div class="login-card">
+        <button class="button secondary portal-language" type="button" data-portal-language lang="ar" dir="rtl" hidden>العربية</button>
         <div class="login-brand">
           <img class="brand-logo brand-logo-login" src="/school-logo-header.webp" width="800" height="266" alt="School Management Portal by Elegant Empire AI" />
         </div>
@@ -246,6 +248,7 @@
             <div id="term"></div>
           </div>
           <div class="header-actions">
+            <button class="button secondary portal-language" type="button" data-portal-language lang="ar" dir="rtl" hidden>العربية</button>
             <button id="install-app" class="button secondary" hidden>
               Install app
             </button>
@@ -268,6 +271,7 @@
     </div>
     <div id="toast" role="status" aria-live="polite"></div>
     <script type="module" src="/app.js?v=20261021-1"></script>
+    <script type="module" src="/portal-language.js"></script>
   </body>
 </html>
 
