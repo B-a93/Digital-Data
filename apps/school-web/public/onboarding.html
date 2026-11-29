@@ -27,13 +27,22 @@
     <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="stylesheet" href="/style.css" />
+    <style>
+      .onboarding-header-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+      [dir="rtl"] .onboarding-main { font-family: Tahoma, Arial, sans-serif; text-align: start; }
+      [dir="rtl"] .onboarding-success ol { padding-inline: 1.5rem 0; }
+      .product-page [hidden] { display: none !important; }
+    </style>
   </head>
   <body class="product-page">
     <header class="product-header">
       <a class="brand" href="/product" aria-label="School Management Portal product page">
         <img class="brand-logo brand-logo-header" src="/school-logo-header.webp" width="800" height="266" alt="School Management Portal by Elegant Empire AI" />
       </a>
-      <a class="button secondary" href="/product">Back to product page</a>
+      <div class="onboarding-header-actions">
+        <a class="button secondary" href="/product">Back to product page</a>
+        <button class="button secondary" type="button" id="onboarding-language" lang="ar" dir="rtl" hidden>العربية</button>
+      </div>
     </header>
     <main class="onboarding-main">
       <section class="onboarding-intro">
@@ -71,7 +80,7 @@
             <div class="field">
               <label for="organisation-name">School or institution name <span aria-hidden="true">*</span></label>
               <input
-                id="organisation-name"
+                id="organisation-name" dir="auto"
                 name="organisationName"
                 maxlength="120"
                 required
@@ -92,12 +101,12 @@
             </div>
             <div class="field">
               <label for="region">Region or town</label>
-              <input id="region" name="region" maxlength="120" />
+              <input id="region" dir="auto" name="region" maxlength="120" />
             </div>
             <div class="field">
               <label for="student-count">Estimated number of learners</label>
               <input
-                id="student-count"
+                id="student-count" dir="ltr"
                 name="studentCount"
                 type="number"
                 min="1"
@@ -108,7 +117,7 @@
             <div class="field">
               <label for="contact-name">Contact person’s name <span aria-hidden="true">*</span></label>
               <input
-                id="contact-name"
+                id="contact-name" dir="auto"
                 name="contactName"
                 maxlength="120"
                 autocomplete="name"
@@ -118,7 +127,7 @@
             <div class="field">
               <label for="contact-email">Email address <span aria-hidden="true">*</span></label>
               <input
-                id="contact-email"
+                id="contact-email" dir="ltr"
                 name="email"
                 type="email"
                 maxlength="200"
@@ -129,7 +138,7 @@
             <div class="field">
               <label for="contact-phone">Phone or WhatsApp number</label>
               <input
-                id="contact-phone"
+                id="contact-phone" dir="ltr"
                 name="phone"
                 type="tel"
                 maxlength="40"
@@ -150,7 +159,7 @@
               >What would you like the system to help you manage?</label
             >
             <textarea
-              id="request-message"
+              id="request-message" dir="auto"
               name="message"
               rows="5"
               maxlength="1200"
@@ -188,7 +197,7 @@
               </div>
               <div class="field">
                 <label for="academic-years">Academic years to import</label>
-                <input id="academic-years" name="academicYears" maxlength="120" placeholder="For example: current year only or 2024–2026" />
+                <input id="academic-years" dir="auto" name="academicYears" maxlength="120" placeholder="For example: current year only or 2024–2026" />
               </div>
             </div>
             <div class="field">
@@ -251,6 +260,6 @@
       <span>School Management Portal by Elegant Empire AI</span>
       <a href="/">Secure sign in</a>
     </footer>
-    <script type="module" src="/onboarding.js"></script>
+    <script type="module" src="/onboarding.js?v=arabic-1"></script>
   </body>
 </html>
