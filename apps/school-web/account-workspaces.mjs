@@ -4,28 +4,32 @@ const scope=(value)=>String(value||"").trim();
 function validUser(user){
   if(!user?.id||!user?.email) throw deny("Authentication required.",401);
 }
-// Workspace selection is a presentation preference only. Every membership is
-// checked against the authenticated user ID, never a client-supplied role.
+// Each entry point exposes only its own role and authorized records. A URL or
+// header selects a context, never grants access; the actual invitation and
+// authenticated user ID/email determine marketer entitlement.
+export async function requireMarketerWorkspace(db,user,workspace,isOwnerEmail=()=>false){
+  validUser(user);
+  if(scope(workspace)!=="marketer"||isOwnerEmail(user.email)) throw deny("Active marketer invitation required.");
+  const marketer=await marketerForUser(db,user);
+  if(marketer?.status!=="active") throw deny("Active marketer invitation required.");
+  return marketer;
+}
 export async function resolveWorkspaceAccount(db,user,{workspace="",schoolId=""}={},isOwnerEmail=()=>false){
   validUser(user);
   workspace=scope(workspace);schoolId=scope(schoolId);
-  if(isOwnerEmail(user.email)) return {user:{id:user.id,email:user.email,role:"platform_owner"},school:null,workspaces:[]};
   if(workspace&&!["school","marketer"].includes(workspace)) throw deny("Choose a valid workspace.",400);
   if(workspace==="marketer"&&schoolId) throw deny("Choose either a school or marketer workspace.",400);
-  const [membership,marketer]=await Promise.all([
-    db.query(`SELECT s.id,s.name,su.role FROM school_users su JOIN schools s ON s.id=su.school_id
-      WHERE su.auth_user_id=$1 AND s.status='active' ORDER BY su.created_at,s.id`,[user.id]),
-    marketerForUser(db,user)
-  ]);
+  if(workspace==="marketer"){
+    const marketer=await requireMarketerWorkspace(db,user,workspace,isOwnerEmail);
+    // Do not return school memberships, even when the same login also owns schools.
+    return {user:{id:user.id,email:user.email,role:"marketer",name:marketer.full_name},school:null,workspaces:[]};
+  }
+  if(isOwnerEmail(user.email)) return {user:{id:user.id,email:user.email,role:"platform_owner"},school:null,workspaces:[]};
+  // School sign-in never discovers or returns marketer accounts.
+  const membership=await db.query(`SELECT s.id,s.name,su.role FROM school_users su JOIN schools s ON s.id=su.school_id
+    WHERE su.auth_user_id=$1 AND s.status='active' ORDER BY su.created_at,s.id`,[user.id]);
   const schools=membership.rows;
   const workspaces=schools.map(s=>({kind:"school",id:s.id,name:s.name,role:s.role}));
-  const marketerActive=marketer?.status==="active";
-  if(marketerActive) workspaces.push({kind:"marketer",id:marketer.id,name:marketer.full_name,role:"marketer"});
-  const chooseMarketer=workspace==="marketer"||(!workspace&&!schoolId&&!schools.length&&marketerActive);
-  if(chooseMarketer){
-    if(!marketerActive) throw deny("Marketer access is inactive or unavailable.");
-    return {user:{id:user.id,email:user.email,role:"marketer",name:marketer.full_name},school:null,workspaces};
-  }
   const selected=schoolId?schools.find(s=>s.id===schoolId):schools[0];
   if(!selected) throw deny("This account is not connected to the selected active school.");
   // Recheck scope when returning the full school configuration, including any

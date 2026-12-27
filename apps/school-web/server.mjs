@@ -1,5 +1,5 @@
-import {resolveWorkspaceAccount,requireSchoolMembership} from "./account-workspaces.mjs";
-import { marketerForUser, createMarketer, renewMarketerInvite, deliverMarketerInvitation, invitationDetails, acceptMarketer, submitReferral, reviewReferral, commissionRowsSql, commissionView, changeCommission } from "./marketers.mjs";
+import {resolveWorkspaceAccount,requireSchoolMembership,requireMarketerWorkspace} from "./account-workspaces.mjs";
+import { createMarketer, renewMarketerInvite, deliverMarketerInvitation, invitationDetails, acceptMarketer, submitReferral, reviewReferral, commissionRowsSql, commissionView, changeCommission } from "./marketers.mjs";
 import { allocateFees, lockFinance, settleFee, awardScholarship } from "./school-fee-settlement.mjs";
 import { ANNUAL_BASE_RATE_BUTUTS, createAnnualQuote, recordAnnualInstallment, billingError } from "./annual-billing.mjs";
 import { branchRequest } from "./branches.mjs";
@@ -3093,8 +3093,8 @@ const server = http.createServer(async (req, res) => {
       json(res,405,{error:"Method not allowed"});return;
     }
     if(pathname==="/api/marketer/dashboard" || pathname==="/api/marketer/referrals") {
-      const user=await verifyAuthenticatedUser(req),marketer=await marketerForUser({query},user);
-      if(isPlatformOwnerEmail(user.email)||!marketer||marketer.status!=="active") {json(res,403,{error:"Active marketer access required."});return;}
+      const user=await verifyAuthenticatedUser(req);
+      const marketer=await requireMarketerWorkspace({query},user,req.headers["x-workspace"],isPlatformOwnerEmail);
       if(pathname.endsWith("/referrals")&&req.method==="POST") {
         const data=await readJsonBody(req);
         const referral=await transaction(client=>submitReferral(client,marketer,data));

@@ -17,6 +17,8 @@ test("activation message uses the private marketer route, expiry and safe HTML",
   const message=marketerInvitationMessage({name:invite.full_name,link,expiresAt:invite.invite_expires_at});
   assert.match(message.subject,/Activate your Elegant Empire AI marketer account/);
   assert.ok(message.text.includes(link));
+  assert.ok(message.text.includes("https://school.elegantempireai.com/?workspace=marketer"));
+  assert.ok(message.html.includes('href="https://school.elegantempireai.com/?workspace=marketer"'));
   assert.match(message.text,/only be used once/);
   assert.ok(message.html.includes("&lt;Marketer&gt;"));
   assert.ok(!message.html.includes("<Marketer>"));

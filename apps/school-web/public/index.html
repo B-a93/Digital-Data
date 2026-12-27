@@ -60,7 +60,7 @@
         <div id="login-panel">
           <span class="eyebrow">SECURE ACCESS</span>
           <h1 id="login-title">Sign in to your school</h1>
-          <p>Use the account created for your school portal.</p>
+          <p id="login-description">Use the account created for your school portal.</p>
           <form id="login-form">
             <div class="field">
               <label for="login-email">Email address</label
@@ -208,6 +208,7 @@
             >
               I already have an account
             </button>
+            <p id="marketer-return-login" hidden></p>
             <div id="invitation-error" class="error" role="alert"></div>
           </form>
         </div>
@@ -252,7 +253,7 @@
             <button id="install-app" class="button secondary" hidden>
               Install app
             </button>
-            <select id="workspace-switcher" aria-label="Switch workspace" hidden></select>
+            <select id="workspace-switcher" aria-label="Switch school" hidden></select>
             <span id="role" class="badge gray">Administrator</span
             ><span id="signed-in-user" class="signed-in-user"></span
             ><button id="sign-out" class="text-button">Sign out</button>
@@ -271,7 +272,7 @@
       </div>
     </div>
     <div id="toast" role="status" aria-live="polite"></div>
-    <script type="module" src="/app.js?v=20261227-4"></script>
+    <script type="module" src="/app.js?v=20261227-5"></script>
     <script type="module" src="/portal-language.js"></script>
   </body>
 </html>
