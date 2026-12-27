@@ -15,3 +15,5 @@ console.log('School portal frontend and Node.js server built in dist.');
 await cp("apps/school-web/analytics.mjs","dist/analytics.mjs");
 
 await cp("apps/school-web/branches.mjs","dist/branches.mjs");
+
+await cp("apps/school-web/annual-billing.mjs","dist/annual-billing.mjs");

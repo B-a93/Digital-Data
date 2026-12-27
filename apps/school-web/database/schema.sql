@@ -103,6 +103,40 @@ CREATE TABLE IF NOT EXISTS platform_subscription_payments (
 CREATE INDEX IF NOT EXISTS platform_subscription_payments_school_idx
   ON platform_subscription_payments(school_id,paid_on DESC);
 
+-- Annual subscription agreements: snapshot the accepted price and enrollment.
+CREATE TABLE IF NOT EXISTS platform_subscription_quotes (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  student_count integer NOT NULL CHECK (student_count BETWEEN 1 AND 1000000),
+  base_rate_bututs bigint NOT NULL CHECK (base_rate_bututs > 0),
+  discount_bututs bigint NOT NULL CHECK (discount_bututs >= 0),
+  annual_amount_bututs bigint NOT NULL CHECK (annual_amount_bututs > 0),
+  installments integer NOT NULL CHECK (installments IN (1,2)),
+  starts_on date NOT NULL,
+  ends_on date NOT NULL CHECK (ends_on > starts_on),
+  accepted_reference text NOT NULL,
+  recorded_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  cancelled_at timestamptz,
+  cancellation_reason text,
+  cancelled_by text,
+  CHECK (annual_amount_bututs = student_count * base_rate_bututs - discount_bututs),
+  UNIQUE(id,school_id)
+);
+ALTER TABLE platform_subscription_payments ADD COLUMN IF NOT EXISTS quote_id uuid;
+ALTER TABLE platform_subscription_payments ADD COLUMN IF NOT EXISTS installment_number integer;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='subscription_payment_quote_school_fk' AND conrelid='platform_subscription_payments'::regclass) THEN
+    ALTER TABLE platform_subscription_payments ADD CONSTRAINT subscription_payment_quote_school_fk
+      FOREIGN KEY (quote_id, school_id) REFERENCES platform_subscription_quotes(id,school_id) ON DELETE CASCADE;
+  END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS platform_payment_quote_installment_idx
+  ON platform_subscription_payments(quote_id,installment_number) WHERE quote_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS platform_annual_receipt_reference_idx
+  ON platform_subscription_payments(school_id,payment_method,payment_reference) WHERE quote_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS platform_quote_school_idx ON platform_subscription_quotes(school_id,ends_on DESC);
+
 CREATE TABLE IF NOT EXISTS school_data_deletions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   school_id uuid NOT NULL,
@@ -337,6 +371,22 @@ CREATE TABLE IF NOT EXISTS fee_types (
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (school_id, name)
 );
+
+-- Reusable fee amounts are term-specific; a class preset overrides a school-wide preset.
+CREATE TABLE IF NOT EXISTS school_fee_rates (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  fee_type_id uuid NOT NULL REFERENCES fee_types(id) ON DELETE CASCADE,
+  class_id uuid REFERENCES classes(id) ON DELETE CASCADE,
+  academic_year text NOT NULL,
+  term text NOT NULL,
+  amount_bututs bigint NOT NULL CHECK (amount_bututs > 0),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS school_fee_rate_general_idx
+  ON school_fee_rates(school_id,fee_type_id,academic_year,term) WHERE class_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS school_fee_rate_class_idx
+  ON school_fee_rates(school_id,fee_type_id,class_id,academic_year,term) WHERE class_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS fee_charges (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

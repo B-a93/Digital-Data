@@ -1,3 +1,4 @@
+import { ANNUAL_BASE_RATE_BUTUTS, createAnnualQuote, recordAnnualInstallment, billingError } from "./annual-billing.mjs";
 import { branchRequest } from "./branches.mjs";
 import { analyticsRange, schoolAnalytics, platformAnalytics } from "./analytics.mjs";
 import http from "node:http";
@@ -654,6 +655,7 @@ const server = http.createServer(async (req, res) => {
         students,
         attendance,
         feeTypes,
+        feeRates,
         charges,
         payments,
         assessments,
@@ -697,6 +699,11 @@ const server = http.createServer(async (req, res) => {
         ),
         query(
           `SELECT id,name,created_at FROM fee_types WHERE school_id=$1 ORDER BY name`,
+          [context.school_id],
+        ),
+        query(
+          `SELECT id,fee_type_id,class_id,academic_year,term,amount_bututs,updated_at
+           FROM school_fee_rates WHERE school_id=$1 ORDER BY academic_year,term,fee_type_id`,
           [context.school_id],
         ),
         query(
@@ -774,6 +781,7 @@ const server = http.createServer(async (req, res) => {
         students: students.rows,
         attendance: attendance.rows,
         feeTypes: feeTypes.rows,
+        feeRates: feeRates.rows,
         charges: charges.rows,
         payments: payments.rows,
         assessments: assessments.rows,
@@ -1902,12 +1910,13 @@ const server = http.createServer(async (req, res) => {
       const result = await query(
         `DELETE FROM classes c WHERE c.id=$1 AND c.school_id=$2
          AND NOT EXISTS(SELECT 1 FROM students st WHERE st.class_id=c.id)
+         AND NOT EXISTS(SELECT 1 FROM school_fee_rates r WHERE r.class_id=c.id)
          RETURNING c.id`,
         [classRoute[1], context.school_id],
       );
       if (!result.rows[0]) {
         json(res, 409, {
-          error: "Move all students before removing this class.",
+          error: "Move all students and review saved fee amounts before removing this class.",
         });
         return;
       }
@@ -1949,11 +1958,12 @@ const server = http.createServer(async (req, res) => {
       const result = await query(
         `DELETE FROM fee_types ft WHERE ft.id=$1 AND ft.school_id=$2
          AND NOT EXISTS(SELECT 1 FROM fee_charges fc WHERE fc.fee_type_id=ft.id)
+         AND NOT EXISTS(SELECT 1 FROM school_fee_rates r WHERE r.fee_type_id=ft.id)
          RETURNING ft.id`,
         [feeTypeRoute[1], context.school_id],
       );
       if (!result.rows[0]) {
-        json(res, 409, { error: "This fee type is already used by a charge." });
+        json(res, 409, { error: "This fee type is already used by a charge or saved fee amount." });
         return;
       }
       json(res, 200, { status: "deleted" });
@@ -2241,6 +2251,36 @@ const server = http.createServer(async (req, res) => {
       json(res,200,await schoolAnalytics(query,context.school_id,from,to));
       return;
     }
+    if (pathname === "/api/school/fee-rates") {
+      const context = await requireSchoolContext(req);
+      requireRole(context, "administrator", "finance");
+      if (req.method !== "POST") { json(res,405,{error:"Method not allowed"}); return; }
+      const data = await readJsonBody(req), name = String(data.name || "").trim(),
+        className = String(data.className || "").trim(), amount = Number(data.amountBututs);
+      if (!name || name.length>60 || !Number.isSafeInteger(amount) || amount<=0)
+        throw billingError("Enter a fee type and a valid positive amount.");
+      const rate = await transaction(async client => {
+        const period = (await client.query("SELECT current_academic_year,current_term FROM schools WHERE id=$1 FOR UPDATE",[context.school_id])).rows[0];
+        if (!period) throw billingError("School not found.",404);
+        const schoolClass = className ? (await client.query("SELECT id FROM classes WHERE school_id=$1 AND name=$2",[context.school_id,className])).rows[0] : null;
+        if (className && !schoolClass) throw billingError("Class not found.",404);
+        const fee = (await client.query(`INSERT INTO fee_types(school_id,name) VALUES($1,$2)
+          ON CONFLICT(school_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id`,[context.school_id,name])).rows[0];
+        const conflict = schoolClass
+          ? "(school_id,fee_type_id,class_id,academic_year,term) WHERE class_id IS NOT NULL"
+          : "(school_id,fee_type_id,academic_year,term) WHERE class_id IS NULL";
+        const result = (await client.query(`INSERT INTO school_fee_rates(school_id,fee_type_id,class_id,academic_year,term,amount_bututs)
+          VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT ${conflict}
+          DO UPDATE SET amount_bututs=EXCLUDED.amount_bututs,updated_at=now() RETURNING *`,
+          [context.school_id,fee.id,schoolClass?.id || null,period.current_academic_year,period.current_term,amount])).rows[0];
+        // Keep the change and audit entry atomic.
+        await client.query(`INSERT INTO audit_logs(school_id,actor_user_id,actor_email,action,entity_type,entity_id,details)
+          VALUES($1,$2,$3,'fee_rate.saved','fee_rate',$4,$5::jsonb)`,
+          [context.school_id,context.id,context.email,result.id,JSON.stringify({name,className,amountBututs:amount,academicYear:period.current_academic_year,term:period.current_term})]);
+        return result;
+      });
+      json(res,201,{rate}); return;
+    }
     if (pathname === "/api/school/finance") {
       const context = await requireSchoolContext(req);
       requireRole(context, "administrator", "finance");
@@ -2248,7 +2288,7 @@ const server = http.createServer(async (req, res) => {
         json(res, 405, { error: "Method not allowed" });
         return;
       }
-      const [feeTypes, charges, payments, paymentAdjustments, feeAdjustments] = await Promise.all([
+      const [feeTypes, charges, payments, paymentAdjustments, feeAdjustments, feeRates] = await Promise.all([
         query(
           `SELECT id,name FROM fee_types WHERE school_id=$1 ORDER BY name`,
           [context.school_id],
@@ -2283,8 +2323,15 @@ const server = http.createServer(async (req, res) => {
            FROM fee_adjustments fa WHERE fa.school_id=$1 ORDER BY fa.created_at DESC`,
           [context.school_id],
         ),
+        query(`SELECT r.id,r.amount_bututs,r.academic_year,r.term,f.name,c.name AS class_name
+          FROM school_fee_rates r JOIN schools s ON s.id=r.school_id
+          JOIN fee_types f ON f.id=r.fee_type_id AND f.school_id=r.school_id
+          LEFT JOIN classes c ON c.id=r.class_id AND c.school_id=r.school_id
+          WHERE r.school_id=$1 AND r.academic_year=s.current_academic_year AND r.term=s.current_term
+          ORDER BY f.name,c.name NULLS FIRST`,[context.school_id]),
       ]);
       json(res, 200, {
+        feeRates: feeRates.rows,
         feeTypes: feeTypes.rows,
         charges: charges.rows,
         payments: payments.rows,
@@ -3084,7 +3131,7 @@ const server = http.createServer(async (req, res) => {
         json(res, 405, { error: "Method not allowed" });
         return;
       }
-      const [schools, payments] = await Promise.all([
+      const [schools, payments, quotes] = await Promise.all([
         query(
           `SELECT s.id,s.name,s.slug,s.status,s.billing_status,s.access_notification_status,s.trial_status,
                   s.trial_ends_at,s.subscription_paid_until,s.estimated_student_count,
@@ -3107,9 +3154,42 @@ const server = http.createServer(async (req, res) => {
            FROM platform_subscription_payments p JOIN schools s ON s.id=p.school_id
            ORDER BY p.paid_on DESC,p.created_at DESC LIMIT 100`,
         ),
+        query(`SELECT q.*,s.name AS school_name,
+          (q.starts_on+interval '6 months')::date AS midpoint,
+          COALESCE((SELECT count(*) FROM platform_subscription_payments p WHERE p.quote_id=q.id),0)::integer AS paid_installments
+          FROM platform_subscription_quotes q JOIN schools s ON s.id=q.school_id
+          ORDER BY q.created_at DESC`),
       ]);
-      json(res, 200, { schools: schools.rows, payments: payments.rows });
+      json(res, 200, { schools: schools.rows, payments: payments.rows, quotes: quotes.rows, baseRateBututs: ANNUAL_BASE_RATE_BUTUTS });
       return;
+    }
+    if (pathname === "/api/platform/billing/quotes" || pathname === "/api/platform/billing/quote-payments") {
+      const owner = await requirePlatformOwner(req);
+      if (req.method !== "POST") { json(res, 405, {error:"Method not allowed"}); return; }
+      const data = await readJsonBody(req);
+      const isQuote = pathname.endsWith("/quotes");
+      const record = await transaction(client => isQuote
+        ? createAnnualQuote(client, data, owner) : recordAnnualInstallment(client, data, owner));
+      json(res, 201, isQuote ? {quote:record} : {payment:record});
+      return;
+    }
+    if (pathname === "/api/platform/billing/quotes/cancel") {
+      const owner = await requirePlatformOwner(req);
+      if (req.method !== "POST") { json(res,405,{error:"Method not allowed"}); return; }
+      const data = await readJsonBody(req), reason = String(data.reason || "").trim();
+      if (!/^[0-9a-f-]{36}$/.test(String(data.quoteId || "")) || !reason || reason.length>300)
+        throw billingError("Enter a reason for cancelling the quote.");
+      const quote = await transaction(async client => {
+        const found = (await client.query(`SELECT q.id FROM platform_subscription_quotes q JOIN schools s ON s.id=q.school_id
+          WHERE q.id=$1 AND q.cancelled_at IS NULL FOR UPDATE OF s,q`, [data.quoteId])).rows[0];
+        if (!found) throw billingError("Quote not found.",404);
+        const updated = (await client.query(`UPDATE platform_subscription_quotes q SET cancelled_at=now(),cancellation_reason=$2,cancelled_by=$3
+          WHERE q.id=$1 AND NOT EXISTS (SELECT 1 FROM platform_subscription_payments p WHERE p.quote_id=q.id) RETURNING q.*`,
+          [data.quoteId,reason,owner.email])).rows[0];
+        if (!updated) throw billingError("A quote with receipts cannot be cancelled.",409);
+        return updated;
+      });
+      json(res,200,{quote}); return;
     }
     if (pathname === "/api/platform/billing/payments") {
       const owner = await requirePlatformOwner(req);
@@ -3137,6 +3217,8 @@ const server = http.createServer(async (req, res) => {
       const payment = await transaction(async (client) => {
         const school = (await client.query(`SELECT id FROM schools WHERE id=$1 FOR UPDATE`, [schoolId])).rows[0];
         if (!school) throw Object.assign(new Error("School not found."), { status: 404 });
+        if ((await client.query("SELECT id FROM platform_subscription_quotes WHERE school_id=$1 AND cancelled_at IS NULL",[schoolId])).rowCount)
+          throw billingError("Use the agreed annual installment instead of a legacy payment.",409);
         const result = await client.query(
           `WITH coverage AS (
              SELECT (GREATEST(COALESCE(subscription_paid_until,CURRENT_DATE),CURRENT_DATE)

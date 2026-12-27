@@ -123,6 +123,7 @@ let view = "dashboard",
   schoolDataLive = false,
   schoolClassIds = new Map(),
   schoolFeeTypeIds = new Map(),
+  schoolFeeRates = [],
   schoolSubjectIds = new Map(),
   teacherAssignments = [],
   platformSchools = [],
@@ -133,7 +134,7 @@ let view = "dashboard",
   studentLifecycle = [],
   guardianFollowUps = [],
   academicPeriods = [],
-  platformBilling = { schools: [], payments: [] },
+  platformBilling = { schools: [], payments: [], quotes: [] },
   billingFilter = "all",
   activitySearch = "",
   activityAction = "",
@@ -580,6 +581,79 @@ const billingStatusLabel = (status) =>
   })[status] || status;
 const platformDate = (value) =>
   value ? new Date(value).toLocaleDateString("en-GB") : "—";
+function annualQuotePanel(schools) {
+  const quotes = platformBilling.quotes || [], rate = Number(platformBilling.baseRateBututs || 0),
+    eligible = schools.filter(s => !quotes.some(q=>q.school_id===s.id && !q.cancelled_at && String(q.ends_on).slice(0,10)>=localDate())),
+    payable = quotes.filter(q=>!q.cancelled_at && q.paid_installments<q.installments && schools.some(s=>s.id===q.school_id));
+  if (!rate) return "";
+  return `<section class="panel"><div class="panel-heading"><div><h2>Annual school quotations</h2><p>Private base rate: ${money(rate)} per enrolled student per year. Record only a quotation accepted by the school.</p></div></div>
+    <form id="annual-quote-form"><div class="form-grid">
+    <div class="field"><label for="quote-school">School</label><select id="quote-school" name="schoolId" required>${eligible.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}</select></div>
+    <div class="field"><label for="quote-count">Agreed enrolled student count</label><input id="quote-count" name="studentCount" type="number" min="1" max="1000000" required></div>
+    <div class="field"><label for="quote-discount">Discount (dalasi)</label><input id="quote-discount" name="discount" type="number" min="0" step="0.01" value="0" required></div>
+    <div class="field"><label for="quote-installments">Payment schedule</label><select id="quote-installments" name="installments"><option value="1">Annual payment</option><option value="2">Two installments, six months apart</option></select></div>
+    <div class="field"><label for="quote-reference">Accepted quote reference</label><input id="quote-reference" name="reference" maxlength="200" required></div></div>
+    <div class="note" id="quote-preview" aria-live="polite"></div><label class="check"><input type="checkbox" name="accepted" required> The school has accepted this annual quote.</label>
+    <div class="form-actions"><button class="button" ${eligible.length?"":"disabled"}>Save accepted quote</button></div><div id="quote-error" class="error" role="alert"></div></form></section>
+    <section class="panel"><div class="panel-heading"><div><h2>Record annual installment</h2><p>Record cash actually received; no automatic charges.</p></div></div>
+    <form id="quote-payment-form"><div class="form-grid">
+    <div class="field"><label for="quote-payment">Accepted quotation</label><select id="quote-payment" name="quoteId" required>${payable.map(q=>`<option value="${esc(q.id)}">${esc(q.school_name)} · ${esc(q.accepted_reference)} · ${q.paid_installments+1}/${q.installments}</option>`).join("")}</select></div>
+    <div class="field"><label for="quote-payment-amount">Amount received (dalasi)</label><input id="quote-payment-amount" name="amount" type="number" min="0.01" step="0.01" required></div>
+    <div class="field"><label for="quote-payment-method">Payment method</label><select id="quote-payment-method" name="paymentMethod"><option value="cash">Cash</option><option value="wave">Wave</option><option value="bank_transfer">Bank transfer</option><option value="card">Card</option><option value="other">Other</option></select></div>
+    <div class="field"><label for="quote-payment-reference">Receipt reference</label><input id="quote-payment-reference" name="reference" maxlength="100" required></div>
+    <div class="field"><label for="quote-payment-date">Payment date</label><input id="quote-payment-date" name="paidOn" type="date" value="${localDate()}" max="${localDate()}" required></div></div>
+    <div class="note" id="quote-payment-due"></div><label class="check"><input type="checkbox" name="confirmed" required> I confirm this payment has been received.</label>
+    <div class="form-actions"><button class="button" ${payable.length?"":"disabled"}>Record installment</button></div><div id="quote-payment-error" class="error" role="alert"></div></form></section>
+    <section class="panel"><div class="panel-heading"><h2>Annual quote history</h2></div>${table(["School","Annual amount","Coverage period","Installments received","Action"],quotes.map(q=>`<tr><td>${esc(q.school_name)}<span class="sub">${q.student_count} students · ${esc(q.accepted_reference)}</span></td><td>${money(Number(q.annual_amount_bututs))}<span class="sub">Discount: ${money(Number(q.discount_bututs))}</span></td><td>${platformDate(q.starts_on)} – ${platformDate(q.ends_on)}</td><td>${q.cancelled_at?"Cancelled":q.paid_installments+" / "+q.installments}</td><td>${!q.cancelled_at && !q.paid_installments?`<button class="text-button cancel-annual-quote" data-id="${esc(q.id)}">Cancel unpaid quote</button>`:"—"}</td></tr>`).join(""))}</section>`;
+}
+function wireAnnualQuotes() {
+  if (!$("#annual-quote-form")) return;
+  const rate = Number(platformBilling.baseRateBututs), quotes = platformBilling.quotes || [];
+  const updateQuote = () => {
+    const count=Number($("#quote-count").value), discount=Math.round(Number($("#quote-discount").value)*100), total=count*rate-discount;
+    const installments=Number($("#quote-installments").value);
+    setText("#quote-preview", count>0 && total>=installments && discount>=0
+      ? "Annual total: "+money(total)+(installments===2?" · First: "+money(Math.floor(total/2))+" · Second: "+money(total-Math.floor(total/2)):"")
+      : "Enter a student count and a valid discount.");
+  };
+  const selectSchool = () => {
+    const school=platformBilling.schools.find(s=>s.id===$("#quote-school").value);
+    $("#quote-count").value=school?platformSchoolCount(school):"";
+    updateQuote();
+  };
+  $("#quote-school").onchange=selectSchool;
+  for(const id of ["#quote-count","#quote-discount","#quote-installments"]) $(id).oninput=updateQuote;
+  selectSchool();
+  const updatePayment = () => {
+    const q=quotes.find(q=>q.id===$("#quote-payment").value);
+    const total=Number(q?.annual_amount_bututs||0), first=q?.installments===2?Math.floor(total/2):total;
+    $("#quote-payment-amount").value=q?((q.paid_installments===0?first:total-first)/100).toFixed(2):"";
+    setText("#quote-payment-due",q?"Due: "+platformDate(q.paid_installments===0?q.starts_on:q.midpoint):"No outstanding installments.");
+  };
+  $("#quote-payment").onchange=updatePayment;
+  updatePayment();
+  const submit = (selector,url,errorSelector,transform,message) => {
+    $(selector).onsubmit=async e=>{
+      e.preventDefault();
+      const button=e.currentTarget.querySelector(".button");
+      button.disabled=true; setText(errorSelector,"");
+      try {
+        const data=transform(Object.fromEntries(new FormData(e.currentTarget)));
+        await platformApi(url,{method:"POST",body:JSON.stringify(data)});
+        await loadPlatformBilling(); toast(message);
+      } catch(err) {setText(errorSelector,err.message);button.disabled=false;}
+    };
+  };
+  submit("#annual-quote-form","/api/platform/billing/quotes","#quote-error",d=>({...d,discountBututs:Math.round(Number(d.discount)*100),accepted:d.accepted==="on"}),"Accepted annual quote saved.");
+  submit("#quote-payment-form","/api/platform/billing/quote-payments","#quote-payment-error",d=>({...d,installment:quotes.find(q=>q.id===d.quoteId)?.paid_installments+1,amountBututs:Math.round(Number(d.amount)*100),confirmed:d.confirmed==="on"}),"Installment receipt recorded.");
+  document.querySelectorAll(".cancel-annual-quote").forEach(button=>button.onclick=async()=>{
+    const reason=prompt("Reason for cancelling this unpaid quote:");
+    if (!reason?.trim()) return;
+    button.disabled=true;
+    try {await platformApi("/api/platform/billing/quotes/cancel",{method:"POST",body:JSON.stringify({quoteId:button.dataset.id,reason})});await loadPlatformBilling();toast("Unpaid quote cancelled.");}
+    catch(err){toast(err.message);button.disabled=false;}
+  });
+}
 function platformBillingPage() {
   const schools = platformBilling.schools.map((school) => ({
       ...school,
@@ -603,7 +677,7 @@ function platformBillingPage() {
       "Monitor trials, record payments and control school access.",
     ) +
     `<div class="cards billing-summary"><div class="card"><div class="card-label">Free trials</div><div class="number">${totals.trial}</div></div><div class="card"><div class="card-label">Paid & active</div><div class="number">${totals.paid}</div></div><div class="card"><div class="card-label">Payment overdue</div><div class="number">${totals.overdue}</div></div><div class="card"><div class="card-label">Suspended</div><div class="number">${totals.suspended}</div></div></div>
-    <div class="stack"><section class="panel"><div class="panel-heading"><div><h2>Record a school payment</h2><p>Enter the amount confirmed in the school’s accepted custom quotation.</p></div><span class="badge gray">Platform owner only</span></div><form id="subscription-payment-form"><div class="form-grid"><div class="field"><label for="billing-school">School</label><select id="billing-school" name="schoolId" required>${payable.map((school) => { const plan = platformPlan(school); return `<option value="${esc(school.id)}">${esc(school.name)} · ${platformSchoolCount(school)} students · ${esc(plan.name)}</option>`; }).join("")}</select></div><div class="field"><label for="billing-amount">Amount received (dalasi)</label><input id="billing-amount" name="amount" inputmode="decimal" placeholder="Enter the agreed amount" required></div><div class="field"><label for="billing-method">Payment method</label><select id="billing-method" name="paymentMethod"><option value="cash">Cash</option><option value="wave">Wave</option><option value="bank_transfer">Bank transfer</option><option value="card">Card</option><option value="other">Other</option></select></div><div class="field"><label for="billing-reference">Payment or quote reference (optional)</label><input id="billing-reference" name="reference" maxlength="100" placeholder="Quotation, Wave or bank reference"></div><div class="field"><label for="billing-date">Payment date</label><input id="billing-date" name="paidOn" type="date" value="${localDate()}" required></div><div class="field"><label for="billing-months">Months covered</label><input id="billing-months" name="coverageMonths" type="number" min="1" max="24" value="1" required></div></div><div class="form-actions"><button class="button" ${payable.length ? "" : "disabled"}>Record payment</button></div><div id="billing-error" class="error" role="alert"></div></form></section>
+    <div class="stack">${annualQuotePanel(payable)}<section class="panel"><div class="panel-heading"><div><h2>Record a legacy school payment</h2><p>For earlier agreements only. Use annual quotes for new subscriptions.</p></div><span class="badge gray">Platform owner only</span></div><form id="subscription-payment-form"><div class="form-grid"><div class="field"><label for="billing-school">School</label><select id="billing-school" name="schoolId" required>${payable.filter(s=>!(platformBilling.quotes||[]).some(q=>q.school_id===s.id&&!q.cancelled_at)).map((school) => { const plan = platformPlan(school); return `<option value="${esc(school.id)}">${esc(school.name)} · ${platformSchoolCount(school)} students · ${esc(plan.name)}</option>`; }).join("")}</select></div><div class="field"><label for="billing-amount">Amount received (dalasi)</label><input id="billing-amount" name="amount" inputmode="decimal" placeholder="Enter the agreed amount" required></div><div class="field"><label for="billing-method">Payment method</label><select id="billing-method" name="paymentMethod"><option value="cash">Cash</option><option value="wave">Wave</option><option value="bank_transfer">Bank transfer</option><option value="card">Card</option><option value="other">Other</option></select></div><div class="field"><label for="billing-reference">Payment or quote reference (optional)</label><input id="billing-reference" name="reference" maxlength="100" placeholder="Quotation, Wave or bank reference"></div><div class="field"><label for="billing-date">Payment date</label><input id="billing-date" name="paidOn" type="date" value="${localDate()}" required></div><div class="field"><label for="billing-months">Months covered</label><input id="billing-months" name="coverageMonths" type="number" min="1" max="24" value="1" required></div></div><div class="form-actions"><button class="button" ${payable.length ? "" : "disabled"}>Record payment</button></div><div id="billing-error" class="error" role="alert"></div></form></section>
     <section class="panel"><div class="panel-heading"><div><h2>School subscription status</h2><p>${shown.length} of ${schools.length} schools shown</p></div><div class="toolbar"><label for="billing-filter">Filter</label><select id="billing-filter"><option value="all">All schools</option>${["trial", "paid", "overdue", "suspended", "pending", "cancelled", "pending_deletion"].map((status) => `<option value="${status}" ${billingFilter === status ? "selected" : ""}>${billingStatusLabel(status)}</option>`).join("")}</select><button id="refresh-billing" class="text-button">Refresh</button></div></div>${table(["School", "Pricing", "Trial / paid until", "Last payment", "Status", "Action"], shown.map((school) => { const plan = platformPlan(school), status = school.billingState; return `<tr><td><span class="student-name">${esc(school.name)}</span><span class="sub">${platformSchoolCount(school)} students · ${esc(school.administrator_email || "")}</span></td><td>${esc(plan.name)}<span class="sub">${esc(platformPlanPrice(plan))}</span></td><td>${status === "trial" ? `Trial: ${platformDate(school.trial_ends_at)}` : `Paid: ${platformDate(school.subscription_paid_until)}`}</td><td>${school.last_payment_date ? `${money(Number(school.last_payment_amount))}<span class="sub">${platformDate(school.last_payment_date)} · ${esc(String(school.last_payment_method || "").replaceAll("_", " "))}</span>` : "—"}</td><td><span class="badge ${["overdue", "suspended", "cancelled", "pending_deletion"].includes(status) ? "amber" : ""}">${esc(billingStatusLabel(status))}</span></td><td>${schoolAccessButton(school)}</td></tr>`; }).join(""))}</section>
     <section class="panel"><div class="panel-heading"><h2>Recent subscription payments</h2><small>Latest ${platformBilling.payments.length}</small></div>${table(["Date", "School", "Amount", "Method / reference", "Coverage"], platformBilling.payments.map((payment) => `<tr><td>${platformDate(payment.paid_on)}</td><td>${esc(payment.school_name)}</td><td>${money(Number(payment.amount_bututs))}</td><td>${esc(String(payment.payment_method).replaceAll("_", " "))}<span class="sub">${esc(payment.payment_reference || "No reference")}</span></td><td>${payment.coverage_months} month${payment.coverage_months === 1 ? "" : "s"}<span class="sub">Until ${platformDate(payment.coverage_ends_on)}</span></td></tr>`).join(""))}</section></div>`
   );
@@ -744,6 +818,7 @@ async function loadAdmissions() {
 async function loadSchoolFinance() {
   const data = await schoolApi("/api/school/finance");
   schoolFeeTypeIds = new Map(data.feeTypes.map((item) => [item.name, item.id]));
+  schoolFeeRates = data.feeRates || [];
   state.settings.feeTypes = data.feeTypes.map((item) => item.name);
   state.charges = data.charges.map((charge) => ({
     id: charge.id,
@@ -1413,6 +1488,38 @@ function chargeLedgerPanel() {
     .join("");
   return `<section class="panel wide"><div class="panel-heading"><div><h2>Charge ledger and due dates</h2><p>Review recent fees, adjusted amounts and overdue dates.</p></div><small>Latest ${Math.min(state.charges.length, 25)}</small></div>${table(["Student", "Fee", "Due date", "Effective amount", "Status"], rows)}</section>`;
 }
+function feeRatePanel() {
+  if (!schoolDataLive) return "";
+  return `<section class="panel wide"><div class="panel-heading"><div><h2>Set fee amounts</h2><p>Save a fee amount once for the current term. A class amount takes priority over the school-wide amount.</p></div></div>
+    <form id="fee-rate-form"><div class="form-grid">
+    <div class="field"><label for="rate-name">Fee type</label><input id="rate-name" name="name" list="fee-rate-names" maxlength="60" required><datalist id="fee-rate-names">${state.settings.feeTypes.map(name=>`<option value="${esc(name)}"></option>`).join("")}</datalist></div>
+    <div class="field"><label for="rate-class">Class</label><select id="rate-class" name="className"><option value="">All classes</option>${options(schoolClasses(),"")}</select></div>
+    <div class="field"><label for="rate-amount">Amount in dalasi</label><input id="rate-amount" name="amount" type="number" min="0.01" step="0.01" required></div></div>
+    <div class="form-actions"><button class="button">Save fee amount</button></div><div class="error" id="fee-rate-error" role="alert"></div></form>
+    ${table(["Fee type","Class","Amount"],schoolFeeRates.map(rate=>`<tr><td>${esc(rate.name)}</td><td>${esc(rate.class_name||"All classes")}</td><td>${money(Number(rate.amount_bututs))}</td></tr>`).join(""))}
+    <div class="note">Saved amounts fill new charges. Previous charges and receipts are unchanged.</div></section>`;
+}
+function wireFeeRates() {
+  if (!$("#fee-rate-form")) return;
+  const getRate = (name,className) => schoolFeeRates.find(r=>r.name===name&&r.class_name===className) || schoolFeeRates.find(r=>r.name===name&&!r.class_name);
+  const fill = (label,className,input) => {
+    const rate=getRate(label,className);
+    $(input).value=rate?(Number(rate.amount_bututs)/100).toFixed(2):"";
+  };
+  const single=()=>fill($("#charge-label").value,state.students.find(s=>s.id===$("#charge-student").value)?.class,"#charge-amount");
+  const group=()=>fill($("#class-charge-label").value,$("#class-charge-class").value,"#class-charge-amount");
+  $("#charge-label").onchange=single; $("#charge-student").onchange=single;
+  $("#class-charge-label").onchange=group; $("#class-charge-class").onchange=group;
+  single();group();
+  $("#fee-rate-form").onsubmit=async e=>{
+    e.preventDefault();const button=e.currentTarget.querySelector(".button"), data=Object.fromEntries(new FormData(e.currentTarget));
+    button.disabled=true;
+    try {
+      await schoolApi("/api/school/fee-rates",{method:"POST",body:JSON.stringify({name:data.name,className:data.className,amountBututs:cents(data.amount)})});
+      await loadSchoolFinance();render();toast("Fee amount saved.");
+    } catch(err){setText("#fee-rate-error",err.message);button.disabled=false;}
+  };
+}
 function fees() {
   return (
     heading(
@@ -1421,7 +1528,7 @@ function fees() {
         ? "Review charges, record receipts and see outstanding balances."
         : "Review charges, record demo receipts and see outstanding balances.",
     ) +
-    `<div class="grid"><section class="panel"><div class="panel-heading"><h2>Record ${schoolDataLive ? "a" : "a demo"} payment</h2></div><form id="payment-form"><div class="field"><label for="pay-student">Student</label><select id="pay-student" name="student">${state.students.map((s) => `<option value="${s.id}">${esc(s.name)} · ${esc(s.admission)}</option>`).join("")}</select></div><div class="field"><label for="amount">Amount in dalasi</label><input id="amount" name="amount" type="text" inputmode="decimal" required placeholder="1500.00"></div><div class="note">Overpayment becomes a displayed credit, not an automatic refund.</div><div class="form-actions"><button class="button">Record payment</button></div><div id="form-error" class="error" role="alert"></div><div id="receipt" role="status"></div></form></section><section class="panel"><div class="panel-heading"><h2>Add ${schoolDataLive ? "a" : "a demo"} charge</h2></div><form id="charge-form"><div class="field"><label for="charge-student">Student</label><select id="charge-student" name="student">${state.students.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select></div><div class="field"><label for="charge-label">Fee type</label><select id="charge-label" name="label">${options(state.settings.feeTypes, state.settings.feeTypes[0])}</select></div><div class="field"><label for="charge-amount">Amount in dalasi</label><input id="charge-amount" name="amount" inputmode="decimal" required placeholder="1500.00"></div><div class="field"><label for="charge-due-date">Due date (optional)</label><input id="charge-due-date" name="dueDate" type="date"></div><div class="form-actions"><button class="button secondary">Add charge</button></div><div id="charge-error" class="error" role="alert"></div></form></section><section class="panel wide"><div class="panel-heading"><div><h2>Charge an entire class</h2><p>Apply the same fee to every active student in a class.</p></div></div><form id="class-charge-form"><div class="form-grid"><div class="field"><label for="class-charge-class">Class</label><select id="class-charge-class" name="className">${options(schoolClasses(), schoolClasses()[0])}</select></div><div class="field"><label for="class-charge-label">Fee type</label><select id="class-charge-label" name="label">${options(state.settings.feeTypes, state.settings.feeTypes[0])}</select></div><div class="field"><label for="class-charge-amount">Amount per student in dalasi</label><input id="class-charge-amount" name="amount" inputmode="decimal" required placeholder="1500.00"></div><div class="field"><label for="class-charge-due-date">Due date (optional)</label><input id="class-charge-due-date" name="dueDate" type="date"></div></div><div class="form-actions"><button class="button secondary">Apply class charge</button><span class="status-text">Only active students will be charged.</span></div><div id="class-charge-error" class="error" role="alert"></div></form></section>${financeAdjustmentPanels()}${chargeLedgerPanel()}<section class="panel wide"><div class="panel-heading"><h2>Student balances</h2><small>Negative balance = credit</small></div>${table(["Student", "Class", "Balance", "Status", "Action"], state.students.map((s) => `<tr><td>${studentCell(s)}</td><td>${esc(s.class)}</td><td>${money(balance(state, s.id))}</td><td>${badge(balance(state, s.id))}</td><td><button class="text-button print-statement" data-id="${esc(s.id)}">Print statement</button>${balance(state, s.id) > 0 && s.guardianPhone ? ` · <button class="text-button whatsapp-reminder" data-id="${esc(s.id)}">WhatsApp reminder</button>` : ""}</td></tr>`).join(""))}</section><section class="panel wide"><div class="panel-heading"><h2>Recent ${schoolDataLive ? "" : "demo "}receipts</h2></div>${table(
+    `<div class="grid">${feeRatePanel()}<section class="panel"><div class="panel-heading"><h2>Record ${schoolDataLive ? "a" : "a demo"} payment</h2></div><form id="payment-form"><div class="field"><label for="pay-student">Student</label><select id="pay-student" name="student">${state.students.map((s) => `<option value="${s.id}">${esc(s.name)} · ${esc(s.admission)}</option>`).join("")}</select></div><div class="field"><label for="amount">Amount in dalasi</label><input id="amount" name="amount" type="text" inputmode="decimal" required placeholder="1500.00"></div><div class="note">Overpayment becomes a displayed credit, not an automatic refund.</div><div class="form-actions"><button class="button">Record payment</button></div><div id="form-error" class="error" role="alert"></div><div id="receipt" role="status"></div></form></section><section class="panel"><div class="panel-heading"><h2>Add ${schoolDataLive ? "a" : "a demo"} charge</h2></div><form id="charge-form"><div class="field"><label for="charge-student">Student</label><select id="charge-student" name="student">${state.students.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select></div><div class="field"><label for="charge-label">Fee type</label><select id="charge-label" name="label">${options(state.settings.feeTypes, state.settings.feeTypes[0])}</select></div><div class="field"><label for="charge-amount">Amount in dalasi</label><input id="charge-amount" name="amount" inputmode="decimal" required placeholder="1500.00"></div><div class="field"><label for="charge-due-date">Due date (optional)</label><input id="charge-due-date" name="dueDate" type="date"></div><div class="form-actions"><button class="button secondary">Add charge</button></div><div id="charge-error" class="error" role="alert"></div></form></section><section class="panel wide"><div class="panel-heading"><div><h2>Charge an entire class</h2><p>Apply the same fee to every active student in a class.</p></div></div><form id="class-charge-form"><div class="form-grid"><div class="field"><label for="class-charge-class">Class</label><select id="class-charge-class" name="className">${options(schoolClasses(), schoolClasses()[0])}</select></div><div class="field"><label for="class-charge-label">Fee type</label><select id="class-charge-label" name="label">${options(state.settings.feeTypes, state.settings.feeTypes[0])}</select></div><div class="field"><label for="class-charge-amount">Amount per student in dalasi</label><input id="class-charge-amount" name="amount" inputmode="decimal" required placeholder="1500.00"></div><div class="field"><label for="class-charge-due-date">Due date (optional)</label><input id="class-charge-due-date" name="dueDate" type="date"></div></div><div class="form-actions"><button class="button secondary">Apply class charge</button><span class="status-text">Only active students will be charged.</span></div><div id="class-charge-error" class="error" role="alert"></div></form></section>${financeAdjustmentPanels()}${chargeLedgerPanel()}<section class="panel wide"><div class="panel-heading"><h2>Student balances</h2><small>Negative balance = credit</small></div>${table(["Student", "Class", "Balance", "Status", "Action"], state.students.map((s) => `<tr><td>${studentCell(s)}</td><td>${esc(s.class)}</td><td>${money(balance(state, s.id))}</td><td>${badge(balance(state, s.id))}</td><td><button class="text-button print-statement" data-id="${esc(s.id)}">Print statement</button>${balance(state, s.id) > 0 && s.guardianPhone ? ` · <button class="text-button whatsapp-reminder" data-id="${esc(s.id)}">WhatsApp reminder</button>` : ""}</td></tr>`).join(""))}</section><section class="panel wide"><div class="panel-heading"><h2>Recent ${schoolDataLive ? "" : "demo "}receipts</h2></div>${table(
       ["Receipt", "Student", "Date", "Amount", "Action"],
       state.payments
         .slice()
@@ -2190,6 +2297,8 @@ function wire() {
   }
   if (view === "platform-billing") {
     $("#refresh-billing").onclick = loadPlatformBilling;
+    wireAnnualQuotes();
+    if (!$("#billing-school").options.length) $("#subscription-payment-form").querySelector(".button").disabled=true;
     $("#billing-filter").onchange = (event) => {
       billingFilter = event.target.value;
       render();
@@ -2824,6 +2933,7 @@ function wire() {
     };
   }
   if (view === "fees") {
+    wireFeeRates();
     $("#outstanding-print").onclick = () => printPaymentReport("outstanding");
     $("#paid-print").onclick = () => printPaymentReport("paid");
     $("#payment-print").onclick = () => printPaymentReport();
