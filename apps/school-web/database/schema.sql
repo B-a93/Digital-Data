@@ -152,6 +152,13 @@ CREATE TABLE IF NOT EXISTS platform_marketers (
   updated_by text,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+-- Email delivery is separate from account activation. Old manual links remain valid.
+ALTER TABLE platform_marketers ADD COLUMN IF NOT EXISTS invite_delivery_status text NOT NULL DEFAULT 'not_sent';
+ALTER TABLE platform_marketers ADD COLUMN IF NOT EXISTS invite_delivery_started_at timestamptz;
+ALTER TABLE platform_marketers ADD COLUMN IF NOT EXISTS invite_delivery_finished_at timestamptz;
+ALTER TABLE platform_marketers ADD COLUMN IF NOT EXISTS invite_delivery_error text;
+ALTER TABLE platform_marketers ADD COLUMN IF NOT EXISTS invite_email_sent_at timestamptz;
+
 CREATE TABLE IF NOT EXISTS marketer_referrals (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   marketer_id uuid NOT NULL REFERENCES platform_marketers(id) ON DELETE RESTRICT,

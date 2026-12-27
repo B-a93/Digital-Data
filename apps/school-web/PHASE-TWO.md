@@ -9,7 +9,7 @@
 
 ## Marketer workflow
 
-1. Owner opens **Marketers & commissions**, creates a marketer account invitation and privately shares the link. It expires after seven days; reissue invalidates an unused link. Signup or sign-in must match the invited email and consume the single-use link. The account is then bound to its authenticated user ID.
+1. Owner opens **Marketers & commissions** and selects **Send activation email**. The existing SMTP service sends the secure invitation to the marketer's email. The owner sees the email attempt status; if it failed or was never sent, select **Resend invitation email** or share the copyable private link. It expires after seven days; reissue invalidates an unused link. Signup or sign-in must match the invited email and consume the single-use link. The account is then bound to its authenticated user ID.
 2. Marketers open their dedicated dashboard and enter a school's name, region and contact details. They have no school workspace access or access to other marketers' records.
 3. Owner verifies the introduction, links it to the correct school workspace, and approves or rejects it. A workspace can only be credited to one marketer. Approval must precede paid subscription receipts. Approved referrals are retained for recurring earnings; suspending marketer access does not confiscate past or ongoing approved referral earnings.
 4. Save the accepted annual quote in **Billing & subscriptions** and record each actual installment. A database trigger creates exactly one 15% earnings entry per confirmed annual subscription receipt, after the quotation discount. No commission on quotes, free trials, student tuition or past receipts. Referred schools must use the annual quote workflow, not the former open-ended legacy receipts form.
