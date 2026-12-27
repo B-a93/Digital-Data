@@ -119,10 +119,18 @@ let view = "dashboard",
   editingStudentId = null,
   accessToken = "",
   isPlatformOwner = false,
+  isMarketer = false,
+  marketerData = null,
+  ownerMarketerData = null,
+  marketerInviteLink = "",
   activeSchool = null,
   schoolDataLive = false,
   schoolClassIds = new Map(),
   schoolFeeTypeIds = new Map(),
+  schoolFeeRates = [],
+  feeBalances = new Map(),
+  scholarships = [],
+  feeLedgerStudent = "",
   schoolSubjectIds = new Map(),
   teacherAssignments = [],
   platformSchools = [],
@@ -133,7 +141,7 @@ let view = "dashboard",
   studentLifecycle = [],
   guardianFollowUps = [],
   academicPeriods = [],
-  platformBilling = { schools: [], payments: [] },
+  platformBilling = { schools: [], payments: [], quotes: [] },
   billingFilter = "all",
   activitySearch = "",
   activityAction = "",
@@ -262,10 +270,11 @@ const navItems = [
   ["settings", "⚙", "Settings"],
 ];
 const visibleNav = () =>
-  isPlatformOwner
+  isMarketer ? [["marketer","◆","My referrals & commissions"]] : isPlatformOwner
     ? [
         ["platform", "◆", "School onboarding"],
         ["platform-billing", "◈", "Billing & subscriptions"],
+        ["platform-marketers","◆","Marketers & commissions"],
         ["platform-analytics", "▥", "Platform Analytics"],
         ...navItems.filter(([id]) => !["analytics", "branches"].includes(id)),
       ]
@@ -292,7 +301,8 @@ function table(heads, rows) {
   return `<div class="table-wrap"><table><thead><tr>${heads.map((h) => `<th scope="col">${h}</th>`).join("")}</tr></thead><tbody>${rows || `<tr><td colspan="${heads.length}" class="empty">No matching records.</td></tr>`}</tbody></table></div>`;
 }
 function studentCell(s) {
-  return `<span class="student-name">${esc(s.name)}</span><span class="sub">${esc(s.admission)}</span>${s.guardianName || s.guardianPhone ? `<span class="sub">Guardian: ${esc(s.guardianName || "—")}${s.guardianPhone ? ` · ${esc(s.guardianPhone)}` : ""}</span>` : ""}`;
+  const scholarship=schoolDataLive&&role!=="Teacher"&&scholarships.some(a=>a.student_id===s.id&&a.academic_year===state.settings.academicYear&&a.term===state.settings.term);
+  return `<span class="student-name">${esc(s.name)}</span>${scholarship?'<span class="badge gray">Scholarship</span>':""}<span class="sub">${esc(s.admission)}</span>${s.guardianName || s.guardianPhone ? `<span class="sub">Guardian: ${esc(s.guardianName || "—")}${s.guardianPhone ? ` · ${esc(s.guardianPhone)}` : ""}</span>` : ""}`;
 }
 function badge(n) {
   return n > 0
@@ -369,7 +379,7 @@ function setMobileMenu(open) {
 }
 function render() {
   view = location.hash.slice(1) || "dashboard";
-  if (!visibleNav().some((n) => n[0] === view)) view = "dashboard";
+  if (!visibleNav().some((n) => n[0] === view)) view = isMarketer?"marketer":"dashboard";
   $("#nav").innerHTML = visibleNav()
     .map(
       ([id, icon, label]) =>
@@ -378,11 +388,11 @@ function render() {
     .join("");
   setText(
     "#term",
-    `${state.settings.academicYear} · ${state.settings.term}`,
+    isMarketer?"Marketer workspace":`${state.settings.academicYear} · ${state.settings.term}`,
   );
   setText(
     "#school-name",
-    isPlatformOwner ? "Elegant Empire AI" : state.settings.name,
+    isMarketer?(marketerData?.marketer?.name||"Marketer"):isPlatformOwner ? "Elegant Empire AI" : state.settings.name,
   );
   $("#content").innerHTML = {
     dashboard,
@@ -401,9 +411,13 @@ function render() {
     settings,
     platform,
     "platform-billing": platformBillingPage,
+    "platform-marketers": ownerMarketerPage,
+    marketer: marketerPage,
     "platform-analytics": platformAnalyticsPage,
   }[view]();
   wire();
+  if(view==="marketer"&&!marketerData) loadMarketerWorkspace();
+  if(view==="platform-marketers"&&!ownerMarketerData) loadOwnerMarketers();
   if (view === "branches") mountBranches($("#branch-page"), schoolApi, activeSchool);
   if (view === "platform-analytics" && isPlatformOwner) loadPlatformAnalytics();
   if (view === "analytics" && schoolDataLive && role === "Administrator") loadAnalytics();
@@ -580,6 +594,79 @@ const billingStatusLabel = (status) =>
   })[status] || status;
 const platformDate = (value) =>
   value ? new Date(value).toLocaleDateString("en-GB") : "—";
+function annualQuotePanel(schools) {
+  const quotes = platformBilling.quotes || [], rate = Number(platformBilling.baseRateBututs || 0),
+    eligible = schools.filter(s => !quotes.some(q=>q.school_id===s.id && !q.cancelled_at && String(q.ends_on).slice(0,10)>=localDate())),
+    payable = quotes.filter(q=>!q.cancelled_at && q.paid_installments<q.installments && schools.some(s=>s.id===q.school_id));
+  if (!rate) return "";
+  return `<section class="panel"><div class="panel-heading"><div><h2>Annual school quotations</h2><p>Private base rate: ${money(rate)} per enrolled student per year. Record only a quotation accepted by the school.</p></div></div>
+    <form id="annual-quote-form"><div class="form-grid">
+    <div class="field"><label for="quote-school">School</label><select id="quote-school" name="schoolId" required>${eligible.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}</select></div>
+    <div class="field"><label for="quote-count">Agreed enrolled student count</label><input id="quote-count" name="studentCount" type="number" min="1" max="1000000" required></div>
+    <div class="field"><label for="quote-discount">Discount (dalasi)</label><input id="quote-discount" name="discount" type="number" min="0" step="0.01" value="0" required></div>
+    <div class="field"><label for="quote-installments">Payment schedule</label><select id="quote-installments" name="installments"><option value="1">Annual payment</option><option value="2">Two installments, six months apart</option></select></div>
+    <div class="field"><label for="quote-reference">Accepted quote reference</label><input id="quote-reference" name="reference" maxlength="200" required></div></div>
+    <div class="note" id="quote-preview" aria-live="polite"></div><label class="check"><input type="checkbox" name="accepted" required> The school has accepted this annual quote.</label>
+    <div class="form-actions"><button class="button" ${eligible.length?"":"disabled"}>Save accepted quote</button></div><div id="quote-error" class="error" role="alert"></div></form></section>
+    <section class="panel"><div class="panel-heading"><div><h2>Record annual installment</h2><p>Record cash actually received; no automatic charges.</p></div></div>
+    <form id="quote-payment-form"><div class="form-grid">
+    <div class="field"><label for="quote-payment">Accepted quotation</label><select id="quote-payment" name="quoteId" required>${payable.map(q=>`<option value="${esc(q.id)}">${esc(q.school_name)} · ${esc(q.accepted_reference)} · ${q.paid_installments+1}/${q.installments}</option>`).join("")}</select></div>
+    <div class="field"><label for="quote-payment-amount">Amount received (dalasi)</label><input id="quote-payment-amount" name="amount" type="number" min="0.01" step="0.01" required></div>
+    <div class="field"><label for="quote-payment-method">Payment method</label><select id="quote-payment-method" name="paymentMethod"><option value="cash">Cash</option><option value="wave">Wave</option><option value="bank_transfer">Bank transfer</option><option value="card">Card</option><option value="other">Other</option></select></div>
+    <div class="field"><label for="quote-payment-reference">Receipt reference</label><input id="quote-payment-reference" name="reference" maxlength="100" required></div>
+    <div class="field"><label for="quote-payment-date">Payment date</label><input id="quote-payment-date" name="paidOn" type="date" value="${localDate()}" max="${localDate()}" required></div></div>
+    <div class="note" id="quote-payment-due"></div><label class="check"><input type="checkbox" name="confirmed" required> I confirm this payment has been received.</label>
+    <div class="form-actions"><button class="button" ${payable.length?"":"disabled"}>Record installment</button></div><div id="quote-payment-error" class="error" role="alert"></div></form></section>
+    <section class="panel"><div class="panel-heading"><h2>Annual quote history</h2></div>${table(["School","Annual amount","Coverage period","Installments received","Action"],quotes.map(q=>`<tr><td>${esc(q.school_name)}<span class="sub">${q.student_count} students · ${esc(q.accepted_reference)}</span></td><td>${money(Number(q.annual_amount_bututs))}<span class="sub">Discount: ${money(Number(q.discount_bututs))}</span></td><td>${platformDate(q.starts_on)} – ${platformDate(q.ends_on)}</td><td>${q.cancelled_at?"Cancelled":q.paid_installments+" / "+q.installments}</td><td>${!q.cancelled_at && !q.paid_installments?`<button class="text-button cancel-annual-quote" data-id="${esc(q.id)}">Cancel unpaid quote</button>`:"—"}</td></tr>`).join(""))}</section>`;
+}
+function wireAnnualQuotes() {
+  if (!$("#annual-quote-form")) return;
+  const rate = Number(platformBilling.baseRateBututs), quotes = platformBilling.quotes || [];
+  const updateQuote = () => {
+    const count=Number($("#quote-count").value), discount=Math.round(Number($("#quote-discount").value)*100), total=count*rate-discount;
+    const installments=Number($("#quote-installments").value);
+    setText("#quote-preview", count>0 && total>=installments && discount>=0
+      ? "Annual total: "+money(total)+(installments===2?" · First: "+money(Math.floor(total/2))+" · Second: "+money(total-Math.floor(total/2)):"")
+      : "Enter a student count and a valid discount.");
+  };
+  const selectSchool = () => {
+    const school=platformBilling.schools.find(s=>s.id===$("#quote-school").value);
+    $("#quote-count").value=school?platformSchoolCount(school):"";
+    updateQuote();
+  };
+  $("#quote-school").onchange=selectSchool;
+  for(const id of ["#quote-count","#quote-discount","#quote-installments"]) $(id).oninput=updateQuote;
+  selectSchool();
+  const updatePayment = () => {
+    const q=quotes.find(q=>q.id===$("#quote-payment").value);
+    const total=Number(q?.annual_amount_bututs||0), first=q?.installments===2?Math.floor(total/2):total;
+    $("#quote-payment-amount").value=q?((q.paid_installments===0?first:total-first)/100).toFixed(2):"";
+    setText("#quote-payment-due",q?"Due: "+platformDate(q.paid_installments===0?q.starts_on:q.midpoint):"No outstanding installments.");
+  };
+  $("#quote-payment").onchange=updatePayment;
+  updatePayment();
+  const submit = (selector,url,errorSelector,transform,message) => {
+    $(selector).onsubmit=async e=>{
+      e.preventDefault();
+      const button=e.currentTarget.querySelector(".button");
+      button.disabled=true; setText(errorSelector,"");
+      try {
+        const data=transform(Object.fromEntries(new FormData(e.currentTarget)));
+        await platformApi(url,{method:"POST",body:JSON.stringify(data)});
+        await loadPlatformBilling(); toast(message);
+      } catch(err) {setText(errorSelector,err.message);button.disabled=false;}
+    };
+  };
+  submit("#annual-quote-form","/api/platform/billing/quotes","#quote-error",d=>({...d,discountBututs:Math.round(Number(d.discount)*100),accepted:d.accepted==="on"}),"Accepted annual quote saved.");
+  submit("#quote-payment-form","/api/platform/billing/quote-payments","#quote-payment-error",d=>({...d,installment:quotes.find(q=>q.id===d.quoteId)?.paid_installments+1,amountBututs:Math.round(Number(d.amount)*100),confirmed:d.confirmed==="on"}),"Installment receipt recorded.");
+  document.querySelectorAll(".cancel-annual-quote").forEach(button=>button.onclick=async()=>{
+    const reason=prompt("Reason for cancelling this unpaid quote:");
+    if (!reason?.trim()) return;
+    button.disabled=true;
+    try {await platformApi("/api/platform/billing/quotes/cancel",{method:"POST",body:JSON.stringify({quoteId:button.dataset.id,reason})});await loadPlatformBilling();toast("Unpaid quote cancelled.");}
+    catch(err){toast(err.message);button.disabled=false;}
+  });
+}
 function platformBillingPage() {
   const schools = platformBilling.schools.map((school) => ({
       ...school,
@@ -603,10 +690,96 @@ function platformBillingPage() {
       "Monitor trials, record payments and control school access.",
     ) +
     `<div class="cards billing-summary"><div class="card"><div class="card-label">Free trials</div><div class="number">${totals.trial}</div></div><div class="card"><div class="card-label">Paid & active</div><div class="number">${totals.paid}</div></div><div class="card"><div class="card-label">Payment overdue</div><div class="number">${totals.overdue}</div></div><div class="card"><div class="card-label">Suspended</div><div class="number">${totals.suspended}</div></div></div>
-    <div class="stack"><section class="panel"><div class="panel-heading"><div><h2>Record a school payment</h2><p>Enter the amount confirmed in the school’s accepted custom quotation.</p></div><span class="badge gray">Platform owner only</span></div><form id="subscription-payment-form"><div class="form-grid"><div class="field"><label for="billing-school">School</label><select id="billing-school" name="schoolId" required>${payable.map((school) => { const plan = platformPlan(school); return `<option value="${esc(school.id)}">${esc(school.name)} · ${platformSchoolCount(school)} students · ${esc(plan.name)}</option>`; }).join("")}</select></div><div class="field"><label for="billing-amount">Amount received (dalasi)</label><input id="billing-amount" name="amount" inputmode="decimal" placeholder="Enter the agreed amount" required></div><div class="field"><label for="billing-method">Payment method</label><select id="billing-method" name="paymentMethod"><option value="cash">Cash</option><option value="wave">Wave</option><option value="bank_transfer">Bank transfer</option><option value="card">Card</option><option value="other">Other</option></select></div><div class="field"><label for="billing-reference">Payment or quote reference (optional)</label><input id="billing-reference" name="reference" maxlength="100" placeholder="Quotation, Wave or bank reference"></div><div class="field"><label for="billing-date">Payment date</label><input id="billing-date" name="paidOn" type="date" value="${localDate()}" required></div><div class="field"><label for="billing-months">Months covered</label><input id="billing-months" name="coverageMonths" type="number" min="1" max="24" value="1" required></div></div><div class="form-actions"><button class="button" ${payable.length ? "" : "disabled"}>Record payment</button></div><div id="billing-error" class="error" role="alert"></div></form></section>
+    <div class="stack">${annualQuotePanel(payable)}<section class="panel"><div class="panel-heading"><div><h2>Record a legacy school payment</h2><p>For earlier agreements only. Use annual quotes for new subscriptions.</p></div><span class="badge gray">Platform owner only</span></div><form id="subscription-payment-form"><div class="form-grid"><div class="field"><label for="billing-school">School</label><select id="billing-school" name="schoolId" required>${payable.filter(s=>!(platformBilling.quotes||[]).some(q=>q.school_id===s.id&&!q.cancelled_at)).map((school) => { const plan = platformPlan(school); return `<option value="${esc(school.id)}">${esc(school.name)} · ${platformSchoolCount(school)} students · ${esc(plan.name)}</option>`; }).join("")}</select></div><div class="field"><label for="billing-amount">Amount received (dalasi)</label><input id="billing-amount" name="amount" inputmode="decimal" placeholder="Enter the agreed amount" required></div><div class="field"><label for="billing-method">Payment method</label><select id="billing-method" name="paymentMethod"><option value="cash">Cash</option><option value="wave">Wave</option><option value="bank_transfer">Bank transfer</option><option value="card">Card</option><option value="other">Other</option></select></div><div class="field"><label for="billing-reference">Payment or quote reference (optional)</label><input id="billing-reference" name="reference" maxlength="100" placeholder="Quotation, Wave or bank reference"></div><div class="field"><label for="billing-date">Payment date</label><input id="billing-date" name="paidOn" type="date" value="${localDate()}" required></div><div class="field"><label for="billing-months">Months covered</label><input id="billing-months" name="coverageMonths" type="number" min="1" max="24" value="1" required></div></div><div class="form-actions"><button class="button" ${payable.length ? "" : "disabled"}>Record payment</button></div><div id="billing-error" class="error" role="alert"></div></form></section>
     <section class="panel"><div class="panel-heading"><div><h2>School subscription status</h2><p>${shown.length} of ${schools.length} schools shown</p></div><div class="toolbar"><label for="billing-filter">Filter</label><select id="billing-filter"><option value="all">All schools</option>${["trial", "paid", "overdue", "suspended", "pending", "cancelled", "pending_deletion"].map((status) => `<option value="${status}" ${billingFilter === status ? "selected" : ""}>${billingStatusLabel(status)}</option>`).join("")}</select><button id="refresh-billing" class="text-button">Refresh</button></div></div>${table(["School", "Pricing", "Trial / paid until", "Last payment", "Status", "Action"], shown.map((school) => { const plan = platformPlan(school), status = school.billingState; return `<tr><td><span class="student-name">${esc(school.name)}</span><span class="sub">${platformSchoolCount(school)} students · ${esc(school.administrator_email || "")}</span></td><td>${esc(plan.name)}<span class="sub">${esc(platformPlanPrice(plan))}</span></td><td>${status === "trial" ? `Trial: ${platformDate(school.trial_ends_at)}` : `Paid: ${platformDate(school.subscription_paid_until)}`}</td><td>${school.last_payment_date ? `${money(Number(school.last_payment_amount))}<span class="sub">${platformDate(school.last_payment_date)} · ${esc(String(school.last_payment_method || "").replaceAll("_", " "))}</span>` : "—"}</td><td><span class="badge ${["overdue", "suspended", "cancelled", "pending_deletion"].includes(status) ? "amber" : ""}">${esc(billingStatusLabel(status))}</span></td><td>${schoolAccessButton(school)}</td></tr>`; }).join(""))}</section>
     <section class="panel"><div class="panel-heading"><h2>Recent subscription payments</h2><small>Latest ${platformBilling.payments.length}</small></div>${table(["Date", "School", "Amount", "Method / reference", "Coverage"], platformBilling.payments.map((payment) => `<tr><td>${platformDate(payment.paid_on)}</td><td>${esc(payment.school_name)}</td><td>${money(Number(payment.amount_bututs))}</td><td>${esc(String(payment.payment_method).replaceAll("_", " "))}<span class="sub">${esc(payment.payment_reference || "No reference")}</span></td><td>${payment.coverage_months} month${payment.coverage_months === 1 ? "" : "s"}<span class="sub">Until ${platformDate(payment.coverage_ends_on)}</span></td></tr>`).join(""))}</section></div>`
   );
+}
+const commissionSum=(rows,key)=>rows.reduce((sum,r)=>sum+Number(r[key]||0),0);
+function referralBilling(r) {
+  if(r.status!=="approved") return r.status;
+  if(!r.school_status) return "Archived";
+  if(r.school_status==="pending") return "Pending onboarding";
+  if(r.school_status==="suspended") return "Suspended";
+  if(r.school_status==="cancelled"||r.school_status==="pending_deletion") return "Inactive";
+  if(r.subscription_paid_until&&String(r.subscription_paid_until).slice(0,10)>=localDate()) return "Paying customer";
+  if(r.trial_status==="active"&&r.trial_ends_at&&String(r.trial_ends_at).slice(0,10)>=localDate()) return "Free trial";
+  return "Awaiting payment";
+}
+function commissionCards(rows){
+  return `<div class="cards billing-summary"><div class="card"><div class="card-label">Net commission earned</div><div class="number">${money(commissionSum(rows,"effective_bututs"))}</div></div><div class="card"><div class="card-label">Awaiting payout</div><div class="number">${money(commissionSum(rows,"pending_bututs"))}</div></div><div class="card"><div class="card-label">Paid to marketer</div><div class="number">${money(commissionSum(rows,"payout_amount_bututs"))}</div></div><div class="card"><div class="card-label">Refund recovery due</div><div class="number">${money(commissionSum(rows,"recovery_bututs"))}</div></div></div>`;
+}
+function commissionTable(rows,owner=false){
+  const people=ownerMarketerData?.marketers||[];
+  return table([...(owner?["Marketer"]:[]),"School","Payment date","Subscription received","Commission (15%)","Payout status",...(owner?["Action"]:[])],rows.map(r=>`<tr>${owner?`<td>${esc(people.find(m=>m.id===r.marketer_id)?.full_name||"Marketer")}</td>`:""}<td>${esc(r.school_name)}</td><td>${platformDate(r.payment_date)}</td><td>${money(Number(r.received_bututs))}${Number(r.refunded_bututs)>0?`<span class="sub">Refund: ${money(Number(r.refunded_bututs))}</span>`:""}</td><td>${money(r.effective_bututs)}</td><td>${r.recovery_bututs>0?`Recovery due: ${money(r.recovery_bututs)}`:r.paid_at?`Paid · ${money(Number(r.payout_amount_bututs))}`:r.pending_bututs>0?"Awaiting payout":"Reversed"}${r.paid_at?`<span class="sub">${platformDate(r.paid_at)}</span>`:""}</td>${owner?`<td>${r.pending_bututs>0?`<button class="text-button commission-action" data-id="${esc(r.id)}" data-action="payout">Record payout</button>`:""} ${Number(r.received_bututs)>Number(r.refunded_bututs)?`<button class="text-button commission-action" data-id="${esc(r.id)}" data-action="refund">Record refund</button>`:""}</td>`:""}</tr>`).join(""));
+}
+function marketerPage(){
+  const data=marketerData||{referrals:[],commissions:[]};
+  return heading("My referrals & commissions","Track the schools you introduce and your recurring earnings from confirmed subscription payments.",'<button class="button secondary" id="refresh-marketer">Refresh</button>')+commissionCards(data.commissions)+`<div class="stack"><section class="panel"><div class="panel-heading"><div><h2>Introduce a school</h2><p>Submit the school's contact details for owner review. Do not enter student information.</p></div></div><form id="marketer-referral-form"><div class="form-grid">
+    <div class="field"><label for="ref-school">School name</label><input id="ref-school" name="schoolName" maxlength="160" required></div><div class="field"><label for="ref-region">Region or town</label><input id="ref-region" name="region" maxlength="80"></div><div class="field"><label for="ref-contact">Contact name</label><input id="ref-contact" name="contactName" maxlength="120"></div><div class="field"><label for="ref-email">Contact email</label><input id="ref-email" name="contactEmail" type="email" maxlength="254"></div><div class="field"><label for="ref-phone">Contact phone</label><input id="ref-phone" name="contactPhone" maxlength="50"></div><div class="field"><label for="ref-notes">Notes</label><input id="ref-notes" name="notes" maxlength="500"></div></div><div class="form-actions"><button class="button" ${marketerData?"":"disabled"}>Submit referral</button></div><div id="marketer-error" class="error" role="alert"></div></form></section>
+    <section class="panel"><h2>My schools</h2>${table(["School","Region","Review status","Subscription status"],data.referrals.map(r=>`<tr><td>${esc(r.official_school_name||r.school_name)}</td><td>${esc(r.region||"—")}</td><td>${esc(r.status)}${r.status==="rejected"?`<span class="sub">${esc(r.review_reason||"")}</span>`:""}</td><td>${esc(referralBilling(r))}</td></tr>`).join(""))}</section>
+    <section class="panel"><h2>Commission history</h2><p>15% of each confirmed annual subscription receipt after discounts and refunds. Free trials and unpaid quotes do not earn commission.</p>${commissionTable(data.commissions)}</section></div>`;
+}
+function ownerMarketerPage(){
+  const data=ownerMarketerData||{marketers:[],referrals:[],commissions:[],schools:[]};
+  const available=data.schools.filter(s=>!data.referrals.some(r=>r.school_id===s.id&&r.status==="approved"));
+  return heading("Marketers & commissions","Invite marketers, approve one referral per school and record confirmed commission payouts.",'<button class="button secondary" id="refresh-owner-marketers">Refresh</button>')+commissionCards(data.commissions)+`<div class="stack">
+    <section class="panel"><h2>Invite marketer</h2><form id="marketer-invite-form"><div class="form-grid"><div class="field"><label for="marketer-name">Full name</label><input id="marketer-name" name="name" maxlength="120" required></div><div class="field"><label for="marketer-email">Email address</label><input id="marketer-email" name="email" type="email" maxlength="254" required></div></div><div class="form-actions"><button class="button" ${ownerMarketerData?"":"disabled"}>Create private invitation</button></div><div id="marketer-owner-error" class="error" role="alert"></div></form>${marketerInviteLink?`<div class="note"><label for="marketer-invite-link">Private invitation link (expires in 7 days)</label><input id="marketer-invite-link" readonly value="${esc(marketerInviteLink)}"><button class="button secondary" id="copy-marketer-invite">Copy invitation link</button><p>Share privately with the invited marketer.</p></div>`:""}</section>
+    <section class="panel"><h2>Marketer accounts</h2>${table(["Name","Email","Status","Action"],data.marketers.map(m=>`<tr><td>${esc(m.full_name)}</td><td>${esc(m.email)}</td><td>${esc(m.status)}</td><td>${m.status==="invited"?`<button class="text-button marketer-reissue" data-id="${esc(m.id)}">Reissue invitation</button>`:`<button class="text-button marketer-access" data-id="${esc(m.id)}" data-status="${m.status==="active"?"disabled":"active"}">${m.status==="active"?"Disable access":"Enable access"}</button>`}</td></tr>`).join(""))}</section>
+    <section class="panel"><h2>Pending referrals</h2><p>Match a referral to the correct school workspace before its first paid subscription. A school can belong to only one marketer.</p>${data.referrals.filter(r=>r.status==="pending").map(r=>`<article class="admission-card"><div><h3>${esc(r.school_name)}</h3><p>${esc(r.marketer_name)} · ${esc(r.region||"Unspecified region")}</p><p>${esc(r.contact_name||"")} · ${esc(r.contact_email||"")} · ${esc(r.contact_phone||"")}</p><p>${esc(r.notes||"")}</p></div><form class="referral-review" data-id="${esc(r.id)}"><div class="form-grid"><div class="field"><label>School workspace</label><select name="schoolId"><option value="">Choose the verified school</option>${available.map(s=>`<option value="${esc(s.id)}">${esc(s.name)} · ${esc(s.status)}</option>`).join("")}</select></div><div class="field"><label>Review reason</label><input name="reason" maxlength="300" required></div></div><div class="form-actions"><button class="button" name="action" value="approve">Approve referral</button><button class="button secondary" name="action" value="reject">Reject referral</button></div><div class="error" role="alert"></div></form></article>`).join("")||"<p>No pending referrals.</p>"}</section>
+    <section class="panel"><h2>Referral history</h2>${table(["Marketer","School","Status","Review reason"],data.referrals.filter(r=>r.status!=="pending").map(r=>`<tr><td>${esc(r.marketer_name)}</td><td>${esc(r.official_school_name||r.school_name)}</td><td>${esc(r.status)}</td><td>${esc(r.review_reason||"—")}</td></tr>`).join(""))}</section>
+    <section class="panel"><h2>Commission ledger</h2><p>Record external payouts and confirmed subscription refunds here. No money is sent automatically. Refunds after payout show an amount to recover.</p>${commissionTable(data.commissions,true)}</section></div>`;
+}
+async function loadMarketerWorkspace(){
+  try{marketerData=await platformApi("/api/marketer/dashboard");if(view==="marketer"&&isMarketer)render();}
+  catch(err){setText("#marketer-error",err.message);}
+}
+async function loadOwnerMarketers(){
+  try{ownerMarketerData=await platformApi("/api/platform/marketers");if(view==="platform-marketers"&&isPlatformOwner)render();}
+  catch(err){setText("#marketer-owner-error",err.message);}
+}
+function wireMarketers(){
+  if(view==="marketer"){
+    $("#refresh-marketer").onclick=loadMarketerWorkspace;
+    $("#marketer-referral-form").onsubmit=async e=>{
+      e.preventDefault();const button=e.currentTarget.querySelector(".button"),data=Object.fromEntries(new FormData(e.currentTarget));button.disabled=true;
+      try{await platformApi("/api/marketer/referrals",{method:"POST",body:JSON.stringify(data)});await loadMarketerWorkspace();toast("Referral submitted.");}
+      catch(err){setText("#marketer-error",err.message);button.disabled=false;}
+    };
+    return;
+  }
+  if(view!=="platform-marketers")return;
+  $("#refresh-owner-marketers").onclick=loadOwnerMarketers;
+  const post=(path,data)=>platformApi("/api/platform/marketers"+path,{method:"POST",body:JSON.stringify(data)});
+  const invitation=async result=>{marketerInviteLink=new URL("/?marketerInvite="+encodeURIComponent(result.token),location.origin).href;await loadOwnerMarketers();};
+  $("#marketer-invite-form").onsubmit=async e=>{
+    e.preventDefault();const button=e.currentTarget.querySelector(".button"),d=Object.fromEntries(new FormData(e.currentTarget));button.disabled=true;
+    try{await invitation(await post("",d));}
+    catch(err){setText("#marketer-owner-error",err.message);button.disabled=false;}
+  };
+  if($("#copy-marketer-invite"))$("#copy-marketer-invite").onclick=async()=>{try{await navigator.clipboard.writeText(marketerInviteLink);toast("Invitation link copied.");}catch{ $("#marketer-invite-link").select();toast("Select and copy the link.");}};
+  document.querySelectorAll(".marketer-reissue").forEach(b=>b.onclick=async()=>{if(!confirm("Reissue this invitation? The old link will stop working."))return;b.disabled=true;try{await invitation(await post("/invite",{marketerId:b.dataset.id}));}catch(err){toast(err.message);b.disabled=false;}});
+  document.querySelectorAll(".marketer-access").forEach(b=>b.onclick=async()=>{if(!confirm("Change marketer access? Existing earned commissions are preserved."))return;b.disabled=true;try{await post("/access",{marketerId:b.dataset.id,status:b.dataset.status});await loadOwnerMarketers();}catch(err){toast(err.message);b.disabled=false;}});
+  document.querySelectorAll(".referral-review").forEach(form=>form.onsubmit=async e=>{
+    e.preventDefault();const button=e.submitter,d=Object.fromEntries(new FormData(form));if(!button)return;
+    button.disabled=true;
+    try{await post("/review",{...d,referralId:form.dataset.id,action:button.value});await loadOwnerMarketers();toast("Referral reviewed.");}
+    catch(err){form.querySelector(".error").textContent=err.message;button.disabled=false;}
+  });
+  document.querySelectorAll(".commission-action").forEach(b=>b.onclick=async()=>{
+    const row=ownerMarketerData.commissions.find(r=>r.id===b.dataset.id),action=b.dataset.action;
+    let amount=row.pending_bututs,reason="";
+    if(action==="refund"){
+      const value=prompt("Actual subscription refund received by the school (dalasi):");if(value===null)return;
+      try{amount=cents(value);}catch(err){toast(err.message);return;}
+      reason=prompt("Reason for refund:")||"";if(!reason.trim())return;
+    }
+    const reference=prompt(action==="payout"?"External payout transaction reference:":"Confirmed subscription refund reference:");if(!reference?.trim())return;
+    if(!confirm("Confirm "+(action==="payout"?"actual payout of ":"actual refund of ")+money(amount)+"? This records the transaction; no money is transferred."))return;
+    b.disabled=true;
+    try{await post("/commission",{commissionId:row.id,action,amountBututs:amount,reference,reason,confirmed:true});await loadOwnerMarketers();toast("Commission ledger updated.");}
+    catch(err){toast(err.message);b.disabled=false;}
+  });
 }
 async function platformApi(path, options = {}) {
   accessToken = await authenticatedToken();
@@ -744,6 +917,9 @@ async function loadAdmissions() {
 async function loadSchoolFinance() {
   const data = await schoolApi("/api/school/finance");
   schoolFeeTypeIds = new Map(data.feeTypes.map((item) => [item.name, item.id]));
+  schoolFeeRates = data.feeRates || [];
+  feeBalances = new Map((data.chargeBalances||[]).map(row=>[row.id,row]));
+  scholarships = data.scholarships || [];
   state.settings.feeTypes = data.feeTypes.map((item) => item.name);
   state.charges = data.charges.map((charge) => ({
     id: charge.id,
@@ -764,6 +940,8 @@ async function loadSchoolFinance() {
     reference: payment.receipt_number,
     date: String(payment.paid_on).slice(0, 10),
     status: payment.status || "recorded",
+    feeChargeId: payment.fee_charge_id,
+    scholarshipId: payment.scholarship_id,
     academicYear: payment.academic_year,
     term: payment.term,
   }));
@@ -1400,18 +1578,96 @@ function financeAdjustmentPanels() {
     adjustableCharges = state.charges.filter((charge) => charge.amount > 0);
   return `<section class="panel wide"><div class="panel-heading"><div><h2>Payment corrections and refunds</h2><p>Original receipts remain in the audit trail. A correction reduces their effective value without deleting them.</p></div><span class="badge gray">Audited</span></div><form id="payment-adjustment-form"><div class="form-grid"><div class="field"><label for="adjustment-payment">Receipt</label><select id="adjustment-payment" name="paymentId" required>${refundable.map((payment) => `<option value="${esc(payment.id)}">${esc(payment.reference)} · ${esc(state.students.find((student) => student.id === payment.studentId)?.name || "Student")} · ${money(payment.amount)} available</option>`).join("")}</select></div><div class="field"><label for="payment-adjustment-type">Action</label><select id="payment-adjustment-type" name="adjustmentType"><option value="refund">Record full or partial refund</option><option value="void">Void remaining payment</option></select></div><div class="field"><label for="refund-amount">Refund amount in dalasi</label><input id="refund-amount" name="amount" inputmode="decimal" placeholder="Required for refund"></div><div class="field"><label for="payment-adjustment-reason">Reason</label><input id="payment-adjustment-reason" name="reason" minlength="3" maxlength="300" required placeholder="e.g. Duplicate receipt corrected"></div></div><div class="form-actions"><button class="button secondary" ${refundable.length ? "" : "disabled"}>Save payment correction</button></div><div class="note">To correct the amount or student on a receipt, void the incorrect receipt and record a new payment.</div><div id="payment-adjustment-error" class="error" role="alert"></div></form></section><section class="panel wide"><div class="panel-heading"><div><h2>Fee waivers and discounts</h2><p>Reduce an individual charge while keeping the original amount and reason visible in the audit trail.</p></div><span class="badge gray">Audited</span></div><form id="fee-adjustment-form"><div class="form-grid"><div class="field"><label for="adjustment-charge">Charge</label><select id="adjustment-charge" name="chargeId" required>${adjustableCharges.map((charge) => `<option value="${esc(charge.id)}">${esc(state.students.find((student) => student.id === charge.studentId)?.name || "Student")} · ${esc(charge.label)} · ${money(charge.amount)} remaining</option>`).join("")}</select></div><div class="field"><label for="fee-adjustment-type">Adjustment</label><select id="fee-adjustment-type" name="adjustmentType"><option value="waiver">Waiver</option><option value="discount">Discount</option></select></div><div class="field"><label for="fee-adjustment-amount">Amount in dalasi</label><input id="fee-adjustment-amount" name="amount" inputmode="decimal" required placeholder="Enter reduction"></div><div class="field"><label for="fee-adjustment-reason">Reason</label><input id="fee-adjustment-reason" name="reason" minlength="3" maxlength="300" required placeholder="e.g. Approved hardship support"></div></div><div class="form-actions"><button class="button secondary" ${adjustableCharges.length ? "" : "disabled"}>Apply adjustment</button></div><div id="fee-adjustment-error" class="error" role="alert"></div></form></section>`;
 }
+function scholarshipAmounts(charge) {
+  const award=scholarships.find(s=>s.charge_id===charge.id), allocation=feeBalances.get(charge.id), outstanding=allocation?.outstanding||0;
+  const sponsorPaid=award?.funding_type==="sponsor"?state.payments.filter(p=>p.scholarshipId===award.id).reduce((sum,p)=>sum+p.amount,0):0;
+  const sponsorDue=award?.funding_type==="sponsor"?Math.min(outstanding,Math.max(0,Number(award.amount_bututs)-sponsorPaid)):0;
+  return {award,allocation,outstanding,sponsorPaid,sponsorDue,familyDue:outstanding-sponsorDue};
+}
 function chargeLedgerPanel() {
-  const rows = state.charges
-    .slice()
-    .reverse()
-    .slice(0, 25)
-    .map((charge) => {
-      const overdue = charge.dueDate && charge.dueDate < localDate() && charge.amount > 0,
-        adjusted = charge.originalAmount !== charge.amount;
-      return `<tr><td>${esc(state.students.find((student) => student.id === charge.studentId)?.name || "Student")}</td><td>${esc(charge.label)}<span class="sub">${esc(charge.academicYear || state.settings.academicYear)} · ${esc(charge.term || state.settings.term)}</span></td><td>${charge.dueDate ? esc(charge.dueDate) : "No due date"}</td><td>${money(charge.amount)}${adjusted ? `<span class="sub">Original: ${money(charge.originalAmount)}</span>` : ""}</td><td><span class="badge ${overdue ? "amber" : adjusted ? "gray" : ""}">${overdue ? "Overdue" : adjusted ? "Adjusted" : "Open"}</span></td></tr>`;
-    })
-    .join("");
-  return `<section class="panel wide"><div class="panel-heading"><div><h2>Charge ledger and due dates</h2><p>Review recent fees, adjusted amounts and overdue dates.</p></div><small>Latest ${Math.min(state.charges.length, 25)}</small></div>${table(["Student", "Fee", "Due date", "Effective amount", "Status"], rows)}</section>`;
+  if(!schoolDataLive) return `<section class="panel wide"><h2>Charge ledger and due dates</h2>${table(["Student","Fee","Amount"],state.charges.slice().reverse().slice(0,25).map(c=>`<tr><td>${esc(state.students.find(s=>s.id===c.studentId)?.name)}</td><td>${esc(c.label)}</td><td>${money(c.amount)}</td></tr>`).join(""))}</section>`;
+  const candidates=state.students.filter(s=>state.charges.some(c=>c.studentId===s.id));
+  if(!candidates.some(s=>s.id===feeLedgerStudent)) feeLedgerStudent=candidates[0]?.id||"";
+  const charges=state.charges.filter(c=>c.studentId===feeLedgerStudent).slice().reverse();
+  const rows=charges.map(c=>{
+    const {award,allocation,outstanding,sponsorPaid,sponsorDue,familyDue}=scholarshipAmounts(c);
+    const status=outstanding===0?c.amount===0?"Waived":"Paid":allocation?.paid>0?"Part paid":c.dueDate&&c.dueDate<localDate()?"Overdue":"Unpaid";
+    return `<tr><td>${esc(c.label)}<span class="sub">${esc(c.academicYear)} · ${esc(c.term)}${c.dueDate?" · Due "+esc(c.dueDate):""}</span></td><td>${money(c.originalAmount)}${c.amount!==c.originalAmount?`<span class="sub">Adjusted: ${money(c.amount)}</span>`:""}</td><td>${money(allocation?.paid||0)}</td><td>${money(outstanding)}<span class="sub">${esc(status)}</span></td><td>${award?`<span class="badge gray">${award.coverage==="full"?"Full scholarship":"Partial scholarship"}</span><span class="sub">${award.funding_type==="waiver"?"School-funded waiver":"Sponsor: "+esc(award.sponsor)} · ${money(Number(award.amount_bututs))}</span>${award.funding_type==="sponsor"?`<span class="sub">Sponsor received: ${money(sponsorPaid)} · Outstanding pledge: ${money(Math.max(0,Number(award.amount_bututs)-sponsorPaid))}</span>`:""}`:"—"}</td><td>${familyDue>0?`<button class="button secondary settle-fee" data-id="${esc(c.id)}" data-amount="${familyDue}"><span>${sponsorDue?"Record family payment":"Mark paid"}</span> · ${money(familyDue)}</button>`:""}${sponsorDue>0?`<button class="button secondary settle-fee" data-id="${esc(c.id)}" data-scholarship="${esc(award.id)}" data-amount="${sponsorDue}"><span>Record sponsor payment</span> · ${money(sponsorDue)}</button>`:""}</td></tr>`;
+  }).join("");
+  const available=charges.filter(c=>!scholarships.some(a=>a.charge_id===c.id)&&(feeBalances.get(c.id)?.outstanding||0)>0);
+  const awardRows=scholarships.map(a=>`<tr><td>${esc(state.students.find(s=>s.id===a.student_id)?.name||"Student")}</td><td>${esc(state.charges.find(c=>c.id===a.charge_id)?.label||"Fee")}</td><td>${esc(a.academic_year)} · ${esc(a.term)}</td><td>${a.coverage==="full"?"Full scholarship":"Partial scholarship"}</td><td>${a.funding_type==="waiver"?"School-funded waiver":esc(a.sponsor)}</td><td>${money(Number(a.amount_bututs))}</td></tr>`).join("");
+  return `<section class="panel wide"><div class="panel-heading"><div><h2>Student fee payments</h2><p>Select a student, then confirm payment received for the fee shown. Previous unallocated receipts are applied to the oldest outstanding fees for display.</p></div></div><div class="field"><label for="fee-ledger-student">Student</label><select id="fee-ledger-student">${candidates.map(s=>`<option value="${esc(s.id)}" ${s.id===feeLedgerStudent?"selected":""}>${esc(s.name)} · ${esc(s.admission)}</option>`).join("")}</select></div>${table(["Fee","Original fee","Received","Outstanding","Scholarship","Action"],rows)}<div id="fee-settlement-error" class="error" role="alert"></div><div id="fee-settlement-message" role="status"></div></section>
+  <section class="panel wide"><div class="panel-heading"><div><h2>Scholarships</h2><p>School-funded scholarships reduce fees. A sponsor's commitment is not treated as payment until cash is received.</p></div></div>
+  ${role==="Administrator"?`<form id="scholarship-form"><div class="form-grid"><div class="field"><label for="scholarship-charge">Fee for selected student</label><select id="scholarship-charge" name="chargeId" required>${available.map(c=>`<option value="${esc(c.id)}">${esc(c.label)} · ${money(feeBalances.get(c.id).outstanding)}</option>`).join("")}</select></div><div class="field"><label for="scholarship-type">Funding type</label><select id="scholarship-type" name="fundingType"><option value="waiver">School-funded waiver</option><option value="sponsor">External sponsor</option></select></div><div class="field"><label for="scholarship-coverage">Coverage</label><select id="scholarship-coverage" name="coverage"><option value="full">Full remaining fee</option><option value="partial">Partial remaining fee</option></select></div><div class="field"><label for="scholarship-amount">Amount in dalasi</label><input id="scholarship-amount" name="amount" type="number" min="0.01" step="0.01" required></div><div class="field" id="scholarship-sponsor-field" hidden><label for="scholarship-sponsor">Sponsor name</label><input id="scholarship-sponsor" name="sponsor" maxlength="160"></div><div class="field"><label for="scholarship-reason">Approval reason or reference</label><input id="scholarship-reason" name="reason" maxlength="300" required></div></div><label class="check"><input type="checkbox" name="confirmed" required> I confirm this scholarship is approved.</label><div class="form-actions"><button class="button" ${available.length?"":"disabled"}>Approve scholarship</button></div><div id="scholarship-error" class="error" role="alert"></div></form>`:""}
+  ${table(["Student","Fee","Period","Coverage","Funding","Amount"],awardRows)}</section>`;
+}
+function wireFeeSettlement(){
+  if(!$("#fee-ledger-student")) return;
+  $("#fee-ledger-student").onchange=e=>{feeLedgerStudent=e.target.value;render();};
+  document.querySelectorAll(".settle-fee").forEach(button=>button.onclick=async()=>{
+    const c=state.charges.find(c=>c.id===button.dataset.id), amount=Number(button.dataset.amount);
+    if(!confirm("Confirm receipt of "+money(amount)+" for "+c.label+"? This creates a real receipt.")) return;
+    button.disabled=true;
+    // Keep the operation key on the button if the network response is lost.
+    button.dataset.operation ||= crypto.randomUUID();
+    try{
+      const result=await schoolApi("/api/school/settle-fee",{method:"POST",body:JSON.stringify({chargeId:c.id,amountBututs:amount,scholarshipId:button.dataset.scholarship||null,operationKey:button.dataset.operation,confirmed:true})});
+      await loadSchoolFinance();render();
+      setText("#fee-settlement-message","Receipt recorded: "+result.payment.receipt_number);
+      toast("Fee receipt recorded.");
+    }catch(err){setText("#fee-settlement-error",err.message);button.disabled=false;}
+  });
+  if(!$("#scholarship-form")) return;
+  const update=()=>{
+    const outstanding=feeBalances.get($("#scholarship-charge").value)?.outstanding||0,
+      full=$("#scholarship-coverage").value==="full", sponsor=$("#scholarship-type").value==="sponsor";
+    $("#scholarship-amount").max=(outstanding/100).toFixed(2);
+    $("#scholarship-amount").readOnly=full;
+    $("#scholarship-amount").value=full&&outstanding?(outstanding/100).toFixed(2):"";
+    $("#scholarship-sponsor-field").hidden=!sponsor;
+    $("#scholarship-sponsor").required=sponsor;
+  };
+  ["#scholarship-charge","#scholarship-type","#scholarship-coverage"].forEach(id=>$(id).onchange=update);update();
+  $("#scholarship-form").onsubmit=async e=>{
+    e.preventDefault();const form=e.currentTarget,button=form.querySelector(".button"),d=Object.fromEntries(new FormData(form));
+    button.disabled=true;
+    try{
+      await schoolApi("/api/school/scholarships",{method:"POST",body:JSON.stringify({...d,amountBututs:cents(d.amount),confirmed:d.confirmed==="on"})});
+      await loadSchoolFinance();render();toast("Scholarship approved.");
+    }catch(err){setText("#scholarship-error",err.message);button.disabled=false;}
+  };
+}
+function feeRatePanel() {
+  if (!schoolDataLive) return "";
+  return `<section class="panel wide"><div class="panel-heading"><div><h2>Set fee amounts</h2><p>Save a fee amount once for the current term. A class amount takes priority over the school-wide amount.</p></div></div>
+    <form id="fee-rate-form"><div class="form-grid">
+    <div class="field"><label for="rate-name">Fee type</label><input id="rate-name" name="name" list="fee-rate-names" maxlength="60" required><datalist id="fee-rate-names">${state.settings.feeTypes.map(name=>`<option value="${esc(name)}"></option>`).join("")}</datalist></div>
+    <div class="field"><label for="rate-class">Class</label><select id="rate-class" name="className"><option value="">All classes</option>${options(schoolClasses(),"")}</select></div>
+    <div class="field"><label for="rate-amount">Amount in dalasi</label><input id="rate-amount" name="amount" type="number" min="0.01" step="0.01" required></div></div>
+    <div class="form-actions"><button class="button">Save fee amount</button></div><div class="error" id="fee-rate-error" role="alert"></div></form>
+    ${table(["Fee type","Class","Amount"],schoolFeeRates.map(rate=>`<tr><td>${esc(rate.name)}</td><td>${esc(rate.class_name||"All classes")}</td><td>${money(Number(rate.amount_bututs))}</td></tr>`).join(""))}
+    <div class="note">Saved amounts fill new charges. Previous charges and receipts are unchanged.</div></section>`;
+}
+function wireFeeRates() {
+  if (!$("#fee-rate-form")) return;
+  const getRate = (name,className) => schoolFeeRates.find(r=>r.name===name&&r.class_name===className) || schoolFeeRates.find(r=>r.name===name&&!r.class_name);
+  const fill = (label,className,input) => {
+    const rate=getRate(label,className);
+    $(input).value=rate?(Number(rate.amount_bututs)/100).toFixed(2):"";
+  };
+  const single=()=>fill($("#charge-label").value,state.students.find(s=>s.id===$("#charge-student").value)?.class,"#charge-amount");
+  const group=()=>fill($("#class-charge-label").value,$("#class-charge-class").value,"#class-charge-amount");
+  $("#charge-label").onchange=single; $("#charge-student").onchange=single;
+  $("#class-charge-label").onchange=group; $("#class-charge-class").onchange=group;
+  single();group();
+  $("#fee-rate-form").onsubmit=async e=>{
+    e.preventDefault();const button=e.currentTarget.querySelector(".button"), data=Object.fromEntries(new FormData(e.currentTarget));
+    button.disabled=true;
+    try {
+      await schoolApi("/api/school/fee-rates",{method:"POST",body:JSON.stringify({name:data.name,className:data.className,amountBututs:cents(data.amount)})});
+      await loadSchoolFinance();render();toast("Fee amount saved.");
+    } catch(err){setText("#fee-rate-error",err.message);button.disabled=false;}
+  };
 }
 function fees() {
   return (
@@ -1421,7 +1677,7 @@ function fees() {
         ? "Review charges, record receipts and see outstanding balances."
         : "Review charges, record demo receipts and see outstanding balances.",
     ) +
-    `<div class="grid"><section class="panel"><div class="panel-heading"><h2>Record ${schoolDataLive ? "a" : "a demo"} payment</h2></div><form id="payment-form"><div class="field"><label for="pay-student">Student</label><select id="pay-student" name="student">${state.students.map((s) => `<option value="${s.id}">${esc(s.name)} · ${esc(s.admission)}</option>`).join("")}</select></div><div class="field"><label for="amount">Amount in dalasi</label><input id="amount" name="amount" type="text" inputmode="decimal" required placeholder="1500.00"></div><div class="note">Overpayment becomes a displayed credit, not an automatic refund.</div><div class="form-actions"><button class="button">Record payment</button></div><div id="form-error" class="error" role="alert"></div><div id="receipt" role="status"></div></form></section><section class="panel"><div class="panel-heading"><h2>Add ${schoolDataLive ? "a" : "a demo"} charge</h2></div><form id="charge-form"><div class="field"><label for="charge-student">Student</label><select id="charge-student" name="student">${state.students.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select></div><div class="field"><label for="charge-label">Fee type</label><select id="charge-label" name="label">${options(state.settings.feeTypes, state.settings.feeTypes[0])}</select></div><div class="field"><label for="charge-amount">Amount in dalasi</label><input id="charge-amount" name="amount" inputmode="decimal" required placeholder="1500.00"></div><div class="field"><label for="charge-due-date">Due date (optional)</label><input id="charge-due-date" name="dueDate" type="date"></div><div class="form-actions"><button class="button secondary">Add charge</button></div><div id="charge-error" class="error" role="alert"></div></form></section><section class="panel wide"><div class="panel-heading"><div><h2>Charge an entire class</h2><p>Apply the same fee to every active student in a class.</p></div></div><form id="class-charge-form"><div class="form-grid"><div class="field"><label for="class-charge-class">Class</label><select id="class-charge-class" name="className">${options(schoolClasses(), schoolClasses()[0])}</select></div><div class="field"><label for="class-charge-label">Fee type</label><select id="class-charge-label" name="label">${options(state.settings.feeTypes, state.settings.feeTypes[0])}</select></div><div class="field"><label for="class-charge-amount">Amount per student in dalasi</label><input id="class-charge-amount" name="amount" inputmode="decimal" required placeholder="1500.00"></div><div class="field"><label for="class-charge-due-date">Due date (optional)</label><input id="class-charge-due-date" name="dueDate" type="date"></div></div><div class="form-actions"><button class="button secondary">Apply class charge</button><span class="status-text">Only active students will be charged.</span></div><div id="class-charge-error" class="error" role="alert"></div></form></section>${financeAdjustmentPanels()}${chargeLedgerPanel()}<section class="panel wide"><div class="panel-heading"><h2>Student balances</h2><small>Negative balance = credit</small></div>${table(["Student", "Class", "Balance", "Status", "Action"], state.students.map((s) => `<tr><td>${studentCell(s)}</td><td>${esc(s.class)}</td><td>${money(balance(state, s.id))}</td><td>${badge(balance(state, s.id))}</td><td><button class="text-button print-statement" data-id="${esc(s.id)}">Print statement</button>${balance(state, s.id) > 0 && s.guardianPhone ? ` · <button class="text-button whatsapp-reminder" data-id="${esc(s.id)}">WhatsApp reminder</button>` : ""}</td></tr>`).join(""))}</section><section class="panel wide"><div class="panel-heading"><h2>Recent ${schoolDataLive ? "" : "demo "}receipts</h2></div>${table(
+    `<div class="grid">${chargeLedgerPanel()}${feeRatePanel()}<section class="panel"><div class="panel-heading"><h2>Record ${schoolDataLive ? "a" : "a demo"} payment</h2></div><form id="payment-form"><div class="field"><label for="pay-student">Student</label><select id="pay-student" name="student">${state.students.map((s) => `<option value="${s.id}">${esc(s.name)} · ${esc(s.admission)}</option>`).join("")}</select></div><div class="field"><label for="amount">Amount in dalasi</label><input id="amount" name="amount" type="text" inputmode="decimal" required placeholder="1500.00"></div><div class="note">Overpayment becomes a displayed credit, not an automatic refund.</div><div class="form-actions"><button class="button">Record payment</button></div><div id="form-error" class="error" role="alert"></div><div id="receipt" role="status"></div></form></section><section class="panel"><div class="panel-heading"><h2>Add ${schoolDataLive ? "a" : "a demo"} charge</h2></div><form id="charge-form"><div class="field"><label for="charge-student">Student</label><select id="charge-student" name="student">${state.students.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select></div><div class="field"><label for="charge-label">Fee type</label><select id="charge-label" name="label">${options(state.settings.feeTypes, state.settings.feeTypes[0])}</select></div><div class="field"><label for="charge-amount">Amount in dalasi</label><input id="charge-amount" name="amount" inputmode="decimal" required placeholder="1500.00"></div><div class="field"><label for="charge-due-date">Due date (optional)</label><input id="charge-due-date" name="dueDate" type="date"></div><div class="form-actions"><button class="button secondary">Add charge</button></div><div id="charge-error" class="error" role="alert"></div></form></section><section class="panel wide"><div class="panel-heading"><div><h2>Charge an entire class</h2><p>Apply the same fee to every active student in a class.</p></div></div><form id="class-charge-form"><div class="form-grid"><div class="field"><label for="class-charge-class">Class</label><select id="class-charge-class" name="className">${options(schoolClasses(), schoolClasses()[0])}</select></div><div class="field"><label for="class-charge-label">Fee type</label><select id="class-charge-label" name="label">${options(state.settings.feeTypes, state.settings.feeTypes[0])}</select></div><div class="field"><label for="class-charge-amount">Amount per student in dalasi</label><input id="class-charge-amount" name="amount" inputmode="decimal" required placeholder="1500.00"></div><div class="field"><label for="class-charge-due-date">Due date (optional)</label><input id="class-charge-due-date" name="dueDate" type="date"></div></div><div class="form-actions"><button class="button secondary">Apply class charge</button><span class="status-text">Only active students will be charged.</span></div><div id="class-charge-error" class="error" role="alert"></div></form></section>${financeAdjustmentPanels()}<section class="panel wide"><div class="panel-heading"><h2>Student balances</h2><small>Negative balance = credit</small></div>${table(["Student", "Class", "Balance", "Status", "Action"], state.students.map((s) => `<tr><td>${studentCell(s)}</td><td>${esc(s.class)}</td><td>${money(balance(state, s.id))}</td><td>${badge(balance(state, s.id))}</td><td><button class="text-button print-statement" data-id="${esc(s.id)}">Print statement</button>${balance(state, s.id) > 0 && s.guardianPhone ? ` · <button class="text-button whatsapp-reminder" data-id="${esc(s.id)}">WhatsApp reminder</button>` : ""}</td></tr>`).join(""))}</section><section class="panel wide"><div class="panel-heading"><h2>Recent ${schoolDataLive ? "" : "demo "}receipts</h2></div>${table(
       ["Receipt", "Student", "Date", "Amount", "Action"],
       state.payments
         .slice()
@@ -1449,7 +1705,7 @@ function printReceipt(paymentId) {
     return;
   }
   popup.document.write(
-    `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(payment.reference)}</title><style>@page{size:A5 portrait;margin:14mm}body{font:14px Arial;color:#203330;margin:0;padding:24px}.receipt{max-width:620px;margin:auto;border:1px solid #dce6e1;border-radius:12px;padding:30px}header{border-bottom:3px solid #146a56;padding-bottom:16px;margin-bottom:22px}h1{margin:0 0 6px;font-size:24px}.brand{color:#146a56;font-weight:bold}.row{display:flex;justify-content:space-between;gap:20px;padding:10px 0;border-bottom:1px solid #edf1ef}.amount{font-size:26px;font-weight:bold;color:#146a56}.foot{margin-top:24px;color:#60736d;font-size:11px;line-height:1.5}button{margin-top:20px;padding:10px 15px;background:#146a56;color:white;border:0;border-radius:6px}@media print{button{display:none}body{padding:0}.receipt{border:0}}</style></head><body><div class="receipt"><header>${schoolPrintIdentity(`Payment receipt · ${esc(payment.academicYear || state.settings.academicYear)} · ${esc(payment.term || state.settings.term)}`)}</header><div class="row"><span>Receipt number</span><strong>${esc(payment.reference)}</strong></div><div class="row"><span>Date</span><strong>${esc(payment.date)}</strong></div><div class="row"><span>Student</span><strong>${esc(student.name)}</strong></div><div class="row"><span>Student number</span><strong>${esc(student.admission)}</strong></div><div class="row"><span>Class</span><strong>${esc(student.class)}</strong></div><div class="row"><span>Amount originally received</span><strong class="amount">${money(payment.originalAmount ?? payment.amount)}</strong></div>${payment.originalAmount !== payment.amount ? `<div class="row"><span>Adjusted status</span><strong>${esc((payment.status || "adjusted").replaceAll("_", " "))} · ${money(payment.amount)} effective</strong></div>` : ""}<div class="row"><span>Current balance</span><strong>${money(balance(state, student.id))}</strong></div><p class="foot">Generated by the School Management Portal by Elegant Empire AI. Corrections and refunds do not delete the original receipt and remain in the school audit log.</p><button onclick="window.print()">Print or save as PDF</button></div></body></html>`,
+    `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(payment.reference)}</title><style>@page{size:A5 portrait;margin:14mm}body{font:14px Arial;color:#203330;margin:0;padding:24px}.receipt{max-width:620px;margin:auto;border:1px solid #dce6e1;border-radius:12px;padding:30px}header{border-bottom:3px solid #146a56;padding-bottom:16px;margin-bottom:22px}h1{margin:0 0 6px;font-size:24px}.brand{color:#146a56;font-weight:bold}.row{display:flex;justify-content:space-between;gap:20px;padding:10px 0;border-bottom:1px solid #edf1ef}.amount{font-size:26px;font-weight:bold;color:#146a56}.foot{margin-top:24px;color:#60736d;font-size:11px;line-height:1.5}button{margin-top:20px;padding:10px 15px;background:#146a56;color:white;border:0;border-radius:6px}@media print{button{display:none}body{padding:0}.receipt{border:0}}</style></head><body><div class="receipt"><header>${schoolPrintIdentity(`Payment receipt · ${esc(payment.academicYear || state.settings.academicYear)} · ${esc(payment.term || state.settings.term)}`)}</header><div class="row"><span>Receipt number</span><strong>${esc(payment.reference)}</strong></div><div class="row"><span>Date</span><strong>${esc(payment.date)}</strong></div><div class="row"><span>Student</span><strong>${esc(student.name)}</strong></div><div class="row"><span>Student number</span><strong>${esc(student.admission)}</strong></div><div class="row"><span>Class</span><strong>${esc(student.class)}</strong></div>${payment.feeChargeId?`<div class="row"><span>Fee</span><strong>${esc(state.charges.find(c=>c.id===payment.feeChargeId)?.label||"Fee")}</strong></div>`:""}<div class="row"><span>Amount originally received</span><strong class="amount">${money(payment.originalAmount ?? payment.amount)}</strong></div>${payment.originalAmount !== payment.amount ? `<div class="row"><span>Adjusted status</span><strong>${esc((payment.status || "adjusted").replaceAll("_", " "))} · ${money(payment.amount)} effective</strong></div>` : ""}<div class="row"><span>Current balance</span><strong>${money(balance(state, student.id))}</strong></div><p class="foot">Generated by the School Management Portal by Elegant Empire AI. Corrections and refunds do not delete the original receipt and remain in the school audit log.</p><button onclick="window.print()">Print or save as PDF</button></div></body></html>`,
   );
   popup.document.close();
 }
@@ -2061,6 +2317,7 @@ function settings() {
   );
 }
 function wire() {
+  if(view==="marketer"||view==="platform-marketers"){wireMarketers();return;}
   const refreshAttention = $("#refresh-attention");
   if (refreshAttention) refreshAttention.onclick = async () => {
     refreshAttention.disabled = true;
@@ -2190,6 +2447,8 @@ function wire() {
   }
   if (view === "platform-billing") {
     $("#refresh-billing").onclick = loadPlatformBilling;
+    wireAnnualQuotes();
+    if (!$("#billing-school").options.length) $("#subscription-payment-form").querySelector(".button").disabled=true;
     $("#billing-filter").onchange = (event) => {
       billingFilter = event.target.value;
       render();
@@ -2824,6 +3083,8 @@ function wire() {
     };
   }
   if (view === "fees") {
+    wireFeeRates();
+    wireFeeSettlement();
     $("#outstanding-print").onclick = () => printPaymentReport("outstanding");
     $("#paid-print").onclick = () => printPaymentReport("paid");
     $("#payment-print").onclick = () => printPaymentReport();
@@ -4137,14 +4398,17 @@ async function showPortal(session) {
   const account = await response.json();
   if (!response.ok) throw Error(account.error || "Account access unavailable.");
   isPlatformOwner = account.user.role === "platform_owner";
+  isMarketer=account.user.role==="marketer";
+  marketerData=null;ownerMarketerData=null;marketerInviteLink="";
   activeSchool = account.school;
+  if(isMarketer){schoolDataLive=false;state=seed();feeBalances=new Map();scholarships=[];schoolFeeRates=[];history.replaceState({}, "",location.pathname+"#marketer");}
   role =
     account.user.role === "teacher"
       ? "Teacher"
       : account.user.role === "finance"
         ? "Finance"
         : "Administrator";
-  setText("#role", isPlatformOwner ? "Platform Owner" : role);
+  setText("#role", isMarketer?"Marketer":isPlatformOwner ? "Platform Owner" : role);
   if (activeSchool) {
     state.settings.name = activeSchool.name;
     state.settings.academicYear = activeSchool.academicYear;
@@ -4164,16 +4428,16 @@ async function showPortal(session) {
     await loadSchoolWorkspace();
   }
   const trialActive = activeSchool?.trialStatus === "active";
-  $(".demo-banner").hidden = Boolean(activeSchool) && !trialActive;
+  $(".demo-banner").hidden = isMarketer || (Boolean(activeSchool) && !trialActive);
   setText("#workspace-status", trialActive ? "FREE TRIAL" : "DEMO");
   setText(
     "#workspace-message",
     trialActive
-      ? `Your one-month free trial is active until ${new Date(activeSchool.trialEndsAt).toLocaleDateString("en-GB")}.`
+      ? `Your three-month free trial is active until ${new Date(activeSchool.trialEndsAt).toLocaleDateString("en-GB")}.`
       : "Secure login is active. This workspace contains demonstration records.",
   );
   const resetButton = $("#reset");
-  if (resetButton) resetButton.hidden = Boolean(activeSchool);
+  if (resetButton) resetButton.hidden = isMarketer || Boolean(activeSchool);
   authScreen.hidden = true;
   authScreen.style.display = "none";
   layout.hidden = false;
@@ -4200,7 +4464,8 @@ function showLogin(message = "") {
 async function initializeAuth() {
   const params = new URLSearchParams(location.search),
     resetToken = params.get("token"),
-    inviteToken = params.get("invite");
+    inviteToken = params.get("marketerInvite") || params.get("invite"),
+    marketerInvitation=Boolean(params.get("marketerInvite"));
   if (resetToken) {
     showLogin();
     showAuthPanel("reset-password-panel");
@@ -4211,10 +4476,20 @@ async function initializeAuth() {
     showAuthPanel("invitation-panel");
     try {
       const response = await fetch(
-          `/api/invitations/${encodeURIComponent(inviteToken)}`,
+          `${marketerInvitation?"/api/marketer/invitations/":"/api/invitations/"}${encodeURIComponent(inviteToken)}`,
         ),
         data = await response.json();
       if (!response.ok) throw Error(data.error || "Invitation unavailable.");
+      if(marketerInvitation){
+        $("#invitation-title").textContent="Join as a marketer";
+        $("#invitation-panel .eyebrow").textContent="MARKETER INVITATION";
+        $("#invitation-details").textContent="Create your private marketer account to track referrals and commission.";
+        $("#invitation-name").value=data.invitation.full_name;
+        $("#invitation-email").value=data.invitation.email;
+        const session=sessionFromResult(await auth.getSession());
+        if(session?.user?.email?.toLowerCase()===data.invitation.email) await acceptInvitation(inviteToken,session,true);
+        return;
+      }
       $("#invitation-title").textContent = `Join ${data.invitation.name}`;
       $("#invitation-details").textContent = data.invitation.role
         ? `Create your ${data.invitation.role === "administrator" ? "Branch administrator" : data.invitation.role === "finance" ? "Finance" : "Teacher"} account to join this school workspace.`
@@ -4253,8 +4528,8 @@ $("#login-form").onsubmit = async (e) => {
     if (result?.error) throw Error(result.error.message || "Sign-in failed.");
     const session = await resolvedSession(result);
     if (!session?.user) throw Error("The session could not be created.");
-    const inviteToken = new URLSearchParams(location.search).get("invite");
-    if (inviteToken) await acceptInvitation(inviteToken, session);
+    const p=new URLSearchParams(location.search),inviteToken=p.get("marketerInvite")||p.get("invite");
+    if (inviteToken) await acceptInvitation(inviteToken,session,Boolean(p.get("marketerInvite")));
     else await showPortal(session);
   } catch (err) {
     showLogin(
@@ -4265,10 +4540,10 @@ $("#login-form").onsubmit = async (e) => {
     button.textContent = "Sign in";
   }
 };
-async function acceptInvitation(token, session) {
+async function acceptInvitation(token, session, marketerInvitation=false) {
   const jwt = await authenticatedToken();
   const response = await fetch(
-      `/api/invitations/${encodeURIComponent(token)}`,
+      `${marketerInvitation?"/api/marketer/invitations/":"/api/invitations/"}${encodeURIComponent(token)}`,
       {
         method: "POST",
         headers: { Authorization: `Bearer ${jwt}` },
@@ -4277,11 +4552,15 @@ async function acceptInvitation(token, session) {
     data = await response.json();
   if (!response.ok)
     throw Error(data.error || "Unable to activate this school.");
+  if(marketerInvitation){
+    history.replaceState({},"",location.pathname+"#marketer");
+    await showPortal(session);toast("Marketer account activated.");return;
+  }
   history.replaceState({}, "", location.pathname + "?school=" + encodeURIComponent(data.schoolId));
   await showPortal(session);
   toast(
     data.trialGranted
-      ? "School portal activated. Your one-month free trial has started."
+      ? "School portal activated. Your three-month free trial has started."
       : "School portal activated successfully.",
   );
 }
@@ -4292,7 +4571,8 @@ $("#invitation-form").onsubmit = async (e) => {
     confirmation = String(form.get("confirmation")),
     button = e.target.querySelector(".button"),
     error = $("#invitation-error"),
-    token = new URLSearchParams(location.search).get("invite");
+    params = new URLSearchParams(location.search),
+    token = params.get("marketerInvite")||params.get("invite");
   error.textContent = "";
   if (password !== confirmation) {
     error.textContent = "The passwords do not match.";
@@ -4311,7 +4591,7 @@ $("#invitation-form").onsubmit = async (e) => {
     const session = await resolvedSession(result);
     if (!session?.user)
       throw Error("Account created. Please sign in to finish activation.");
-    await acceptInvitation(token, session);
+    await acceptInvitation(token,session,Boolean(params.get("marketerInvite")));
   } catch (err) {
     error.textContent = err?.message || "Unable to activate the school.";
   } finally {
@@ -4321,13 +4601,14 @@ $("#invitation-form").onsubmit = async (e) => {
 };
 $("#invitation-existing").onclick = () => {
   const email = $("#invitation-email").value;
-  showLogin("Sign in to accept your school invitation.");
+  showLogin(new URLSearchParams(location.search).has("marketerInvite")?"Sign in to accept your marketer invitation.":"Sign in to accept your school invitation.");
   $("#login-email").value = email;
 };
 $("#sign-out").onclick = async () => {
   try {
     await auth.signOut();
   } finally {
+    isMarketer=false;isPlatformOwner=false;marketerData=null;ownerMarketerData=null;marketerInviteLink="";accessToken="";
     showLogin("You have signed out.");
   }
 };

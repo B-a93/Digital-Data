@@ -317,7 +317,9 @@ test('platform owner has subscription billing records and access controls',async
  assert.match(server,/requirePlatformOwner\(req\)/);
  assert.match(app,/Billing & subscriptions/);
  assert.match(app,/Payment overdue/);
- assert.match(app,/Record a school payment/);
+ assert.match(app,/Record a legacy school payment/);
+ assert.match(app,/Annual school quotations/);
+ assert.match(app,/Record annual installment/);
  assert.match(app,/billing-access/);
  assert.match(app,/Custom quote/);
  assert.match(app,/Enter the agreed custom amount/);
