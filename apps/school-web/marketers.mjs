@@ -17,7 +17,8 @@ export async function marketerForUser(db,user) {
 }
 export async function createMarketer(client,data,owner,isOwnerEmail) {
   const name=clean(data.name,120),email=clean(data.email,254).toLowerCase();
-  if(!name||name.length>120||!validMarketerEmail(email)||isOwnerEmail(email)) throw err("Enter a separate marketer name and valid email.");
+  if(!name||name.length>120||!validMarketerEmail(email)) throw err("Enter a valid marketer name and email.");
+  if(isOwnerEmail(email)) throw err("Platform owner accounts cannot earn marketer commissions. Use a school account or another marketer email.",403);
   const token=randomBytes(32).toString("hex");
   const result=(await client.query(`INSERT INTO platform_marketers(full_name,email,invite_hash,invite_expires_at,created_by,invite_delivery_status,invite_delivery_started_at)
     VALUES($1,$2,$3,now()+interval '7 days',$4,'sending',now()) ON CONFLICT(email) DO NOTHING
@@ -91,8 +92,6 @@ export async function acceptMarketer(client,token,user,isOwnerEmail) {
   if(!tokenValid(token)||!user?.id||!user?.email||isOwnerEmail(user.email)) throw err("Invitation unavailable.",403);
   const invited=(await client.query(`SELECT id,email FROM platform_marketers WHERE invite_hash=$1 AND status='invited' AND invite_expires_at>now() FOR UPDATE`,[hash(token)])).rows[0];
   if(!invited||invited.email!==user.email) throw err("Sign in with the exact email on this invitation.",403);
-  if((await client.query("SELECT 1 FROM school_users WHERE auth_user_id=$1 LIMIT 1",[user.id])).rowCount)
-    throw err("Use a separate account for marketer access.",409);
   if((await client.query("SELECT 1 FROM platform_marketers WHERE auth_user_id=$1",[user.id])).rowCount) throw err("This account is already linked to a marketer.",409);
   await client.query(`UPDATE platform_marketers SET status='active',auth_user_id=$2,activated_at=now(),invite_hash=NULL,invite_expires_at=NULL,updated_at=now()
     WHERE id=$1`,[invited.id,user.id]);
@@ -126,6 +125,8 @@ export async function reviewReferral(client,data,owner) {
     WHERE r.id=$1 AND r.status='pending' FOR UPDATE OF r,m`,[id])).rows[0];
   if(!referral) throw err("Referral already reviewed or unavailable.",409);
   if(action==="approve"&&referral.marketer_status!=="active") throw err("Activate the marketer before approving this referral.",409);
+  if(action==="approve"&&(await client.query("SELECT marketer_has_school_affiliation($1,$2) AS affiliated",[referral.marketer_id,schoolId])).rows[0]?.affiliated)
+    throw err("Self-referrals are not eligible. Choose a school or branch independent of this marketer's school accounts.",409);
   return (await client.query(`UPDATE marketer_referrals SET status=$2,school_id=$3,official_school_name=$4,review_reason=$5,reviewed_by=$6,reviewed_at=now()
     WHERE id=$1 RETURNING id,status`,[id,action==="approve"?"approved":"rejected",school?.id||null,school?.name||null,reason,owner.email])).rows[0];
 }

@@ -200,6 +200,12 @@ header {
   gap: 12px;
   font-size: 12px;
 }
+#workspace-switcher {
+  width: auto;
+  max-width: 220px;
+  font-size: 12px;
+  padding: 7px 10px;
+}
 .demo-banner {
   padding: 12px 36px;
   background: #fff8e8;
@@ -1011,7 +1017,8 @@ a:focus-visible {
   .report-card {
     align-items: flex-start;
   }
-  .header-actions select {
+  .header-actions select,
+  #workspace-switcher {
     max-width: 135px;
   }
   #toast {

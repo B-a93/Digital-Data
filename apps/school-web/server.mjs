@@ -1,4 +1,5 @@
-import { marketerForUser, createMarketer, renewMarketerInvite, deliverMarketerInvitation, invitationDetails, acceptMarketer, submitReferral, reviewReferral, commissionRowsSql, commissionView, changeCommission } from "./marketers.mjs";
+import {resolveWorkspaceAccount,requireSchoolMembership,requireMarketerWorkspace} from "./account-workspaces.mjs";
+import { createMarketer, renewMarketerInvite, deliverMarketerInvitation, invitationDetails, acceptMarketer, submitReferral, reviewReferral, commissionRowsSql, commissionView, changeCommission } from "./marketers.mjs";
 import { allocateFees, lockFinance, settleFee, awardScholarship } from "./school-fee-settlement.mjs";
 import { ANNUAL_BASE_RATE_BUTUTS, createAnnualQuote, recordAnnualInstallment, billingError } from "./annual-billing.mjs";
 import { branchRequest } from "./branches.mjs";
@@ -166,22 +167,8 @@ async function emailStaffInvitation(record, invite) {
   });
 }
 async function requireSchoolContext(req) {
-  const user = await verifyAuthenticatedUser(req);
-  const result = await query(
-    `SELECT su.school_id,su.role,s.name FROM school_users su
-     JOIN schools s ON s.id=su.school_id
-     WHERE su.auth_user_id=$1 AND s.status='active'
-       AND NOT EXISTS (SELECT 1 FROM platform_marketers m WHERE m.auth_user_id=su.auth_user_id)
-       AND ($2::text IS NULL OR s.id::text=$2)
-     ORDER BY su.created_at LIMIT 1`,
-    [user.id, req.headers["x-school-id"] || null],
-  );
-  if (!result.rows[0])
-    throw Object.assign(
-      new Error("This account is not connected to an active school."),
-      { status: 403 },
-    );
-  return { ...user, ...result.rows[0] };
+  const user=await verifyAuthenticatedUser(req);
+  return requireSchoolMembership({query},user,{workspace:req.headers["x-workspace"],schoolId:req.headers["x-school-id"]});
 }
 function requireRole(context, ...allowed) {
   if (context.role === "owner" || allowed.includes(context.role)) return;
@@ -303,6 +290,8 @@ const server = http.createServer(async (req, res) => {
       json(res,201,await createSchoolBranch(req)); return;
     }
     if (pathname === "/api/branches" || pathname === "/api/branches/setup") {
+      const context=await requireSchoolContext(req);
+      requireRole(context,"administrator");
       json(res,200,await branchRequest(req,requestUrl,readJsonBody));
       return;
     }
@@ -576,63 +565,10 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (pathname === "/api/me") {
-      if (req.method !== "GET") {
-        json(res, 405, { error: "Method not allowed" });
-        return;
-      }
-      const user = await verifyAuthenticatedUser(req);
-      if (isPlatformOwnerEmail(user.email)) {
-        json(res, 200, {
-          user: { id: user.id, email: user.email, role: "platform_owner" },
-          school: null,
-        });
-        return;
-      }
-      const marketer=await marketerForUser({query},user);
-      if(marketer) {
-        if(marketer.status!=="active") {json(res,403,{error:"Marketer access is inactive."});return;}
-        json(res,200,{user:{id:user.id,email:user.email,role:"marketer",name:marketer.full_name},school:null});return;
-      }
-      const membership = await query(
-        `SELECT su.role,s.id,s.name,s.slug,s.current_academic_year,s.current_term,s.pass_mark,s.grade_scale,s.school_type,s.status,
-                s.trial_status,s.trial_started_at,s.trial_ends_at,s.address,s.contact_email,s.contact_phone,s.principal_name,s.logo_data_url
-         FROM school_users su JOIN schools s ON s.id=su.school_id
-         WHERE su.auth_user_id=$1 AND s.status='active'
-       AND NOT EXISTS (SELECT 1 FROM platform_marketers m WHERE m.auth_user_id=su.auth_user_id)
-       AND ($2::text IS NULL OR s.id::text=$2)
-         ORDER BY su.created_at LIMIT 1`,
-        [user.id, req.headers["x-school-id"] || null],
-      );
-      if (!membership.rows[0]) {
-        json(res, 403, {
-          error: "This account is not connected to an active school.",
-        });
-        return;
-      }
-      const row = membership.rows[0];
-      json(res, 200, {
-        user: { id: user.id, email: user.email, role: row.role },
-        school: {
-          id: row.id,
-          name: row.name,
-          slug: row.slug,
-          academicYear: row.current_academic_year,
-          term: row.current_term,
-          passMark: Number(row.pass_mark),
-          gradeScale: row.grade_scale,
-          schoolType: row.school_type,
-          status: row.status,
-          trialStatus: row.trial_status,
-          trialStartedAt: row.trial_started_at,
-          trialEndsAt: row.trial_ends_at,
-          address: row.address,
-          contactEmail: row.contact_email,
-          contactPhone: row.contact_phone,
-          principalName: row.principal_name,
-          logoDataUrl: row.logo_data_url,
-        },
-      });
-      return;
+      if(req.method!=="GET") {json(res,405,{error:"Method not allowed"});return;}
+      const user=await verifyAuthenticatedUser(req);
+      const account=await resolveWorkspaceAccount({query},user,{workspace:req.headers["x-workspace"],schoolId:req.headers["x-school-id"]},isPlatformOwnerEmail);
+      json(res,200,account);return;
     }
     if (pathname === "/api/school/activity") {
       const context = await requireSchoolContext(req);
@@ -3157,8 +3093,8 @@ const server = http.createServer(async (req, res) => {
       json(res,405,{error:"Method not allowed"});return;
     }
     if(pathname==="/api/marketer/dashboard" || pathname==="/api/marketer/referrals") {
-      const user=await verifyAuthenticatedUser(req),marketer=await marketerForUser({query},user);
-      if(!marketer||marketer.status!=="active") {json(res,403,{error:"Active marketer access required."});return;}
+      const user=await verifyAuthenticatedUser(req);
+      const marketer=await requireMarketerWorkspace({query},user,req.headers["x-workspace"],isPlatformOwnerEmail);
       if(pathname.endsWith("/referrals")&&req.method==="POST") {
         const data=await readJsonBody(req);
         const referral=await transaction(client=>submitReferral(client,marketer,data));
@@ -3167,7 +3103,8 @@ const server = http.createServer(async (req, res) => {
       if(pathname.endsWith("/dashboard")&&req.method==="GET") {
         const [referrals,commissions]=await Promise.all([
           query(`SELECT r.id,r.school_name,r.official_school_name,r.region,r.status,r.review_reason,r.created_at,
-            s.status AS school_status,s.trial_status,s.trial_ends_at,s.subscription_paid_until
+            s.status AS school_status,s.trial_status,s.trial_ends_at,s.subscription_paid_until,
+            COALESCE(marketer_has_school_affiliation(r.marketer_id,r.school_id),false) AS own_school_conflict
             FROM marketer_referrals r LEFT JOIN schools s ON s.id=r.school_id WHERE r.marketer_id=$1 ORDER BY r.created_at DESC`,[marketer.id]),
           query(commissionRowsSql+" WHERE c.marketer_id=$1 ORDER BY c.created_at DESC",[marketer.id]),
         ]);
@@ -3180,7 +3117,7 @@ const server = http.createServer(async (req, res) => {
       if(req.method==="GET") {
         const [marketers,referrals,commissions,schools]=await Promise.all([
           query("SELECT id,full_name,email,status,invite_expires_at,created_at,invite_delivery_status,invite_delivery_started_at,invite_delivery_finished_at,invite_delivery_error,invite_email_sent_at FROM platform_marketers ORDER BY full_name"),
-          query(`SELECT r.*,m.full_name AS marketer_name FROM marketer_referrals r JOIN platform_marketers m ON m.id=r.marketer_id ORDER BY r.created_at DESC`),
+          query(`SELECT r.*,m.full_name AS marketer_name,COALESCE(marketer_has_school_affiliation(r.marketer_id,r.school_id),false) AS own_school_conflict FROM marketer_referrals r JOIN platform_marketers m ON m.id=r.marketer_id ORDER BY r.created_at DESC`),
           query(commissionRowsSql+" ORDER BY c.created_at DESC"),
           query("SELECT id,name,status FROM schools WHERE status NOT IN ('cancelled','pending_deletion') ORDER BY name"),
         ]);
@@ -3652,6 +3589,7 @@ const server = http.createServer(async (req, res) => {
               ),
               { status: 403 },
             );
+          await client.query("SELECT id FROM schools WHERE id=$1 FOR UPDATE",[found.school_id]);
           await client.query(
             `INSERT INTO school_users(school_id,auth_user_id,role) VALUES($1,$2,$3)
              ON CONFLICT(school_id,auth_user_id) DO UPDATE SET role=CASE WHEN school_users.role='owner' THEN school_users.role ELSE EXCLUDED.role END`,

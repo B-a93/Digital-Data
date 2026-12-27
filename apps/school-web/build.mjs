@@ -21,3 +21,5 @@ await cp("apps/school-web/annual-billing.mjs","dist/annual-billing.mjs");
 await cp("apps/school-web/school-fee-settlement.mjs","dist/school-fee-settlement.mjs");
 
 await cp("apps/school-web/marketers.mjs","dist/marketers.mjs");
+
+await cp("apps/school-web/account-workspaces.mjs","dist/account-workspaces.mjs");

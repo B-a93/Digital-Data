@@ -120,6 +120,7 @@ let view = "dashboard",
   accessToken = "",
   isPlatformOwner = false,
   isMarketer = false,
+  availableWorkspaces = [],
   marketerData = null,
   ownerMarketerData = null,
   marketerInviteLink = "",
@@ -699,6 +700,7 @@ function platformBillingPage() {
 const commissionSum=(rows,key)=>rows.reduce((sum,r)=>sum+Number(r[key]||0),0);
 function referralBilling(r) {
   if(r.status!=="approved") return r.status;
+  if(r.own_school_conflict) return "Own school — no commission";
   if(!r.school_status) return "Archived";
   if(r.school_status==="pending") return "Pending onboarding";
   if(r.school_status==="suspended") return "Suspended";
@@ -719,7 +721,7 @@ function marketerPage(){
   return heading("My referrals & commissions","Track the schools you introduce and your recurring earnings from confirmed subscription payments.",'<button class="button secondary" id="refresh-marketer">Refresh</button>')+commissionCards(data.commissions)+`<div class="stack"><section class="panel"><div class="panel-heading"><div><h2>Introduce a school</h2><p>Submit the school's contact details for owner review. Do not enter student information.</p></div></div><form id="marketer-referral-form"><div class="form-grid">
     <div class="field"><label for="ref-school">School name</label><input id="ref-school" name="schoolName" maxlength="160" required></div><div class="field"><label for="ref-region">Region or town</label><input id="ref-region" name="region" maxlength="80"></div><div class="field"><label for="ref-contact">Contact name</label><input id="ref-contact" name="contactName" maxlength="120"></div><div class="field"><label for="ref-email">Contact email</label><input id="ref-email" name="contactEmail" type="email" maxlength="254"></div><div class="field"><label for="ref-phone">Contact phone</label><input id="ref-phone" name="contactPhone" maxlength="50"></div><div class="field"><label for="ref-notes">Notes</label><input id="ref-notes" name="notes" maxlength="500"></div></div><div class="form-actions"><button class="button" ${marketerData?"":"disabled"}>Submit referral</button></div><div id="marketer-error" class="error" role="alert"></div></form></section>
     <section class="panel"><h2>My schools</h2>${table(["School","Region","Review status","Subscription status"],data.referrals.map(r=>`<tr><td>${esc(r.official_school_name||r.school_name)}</td><td>${esc(r.region||"—")}</td><td>${esc(r.status)}${r.status==="rejected"?`<span class="sub">${esc(r.review_reason||"")}</span>`:""}</td><td>${esc(referralBilling(r))}</td></tr>`).join(""))}</section>
-    <section class="panel"><h2>Commission history</h2><p>15% of each confirmed annual subscription receipt after discounts and refunds. Free trials and unpaid quotes do not earn commission.</p>${commissionTable(data.commissions)}</section></div>`;
+    <section class="panel"><h2>Commission history</h2><p>15% of each confirmed annual subscription receipt after discounts and refunds. Free trials and unpaid quotes do not earn commission. Your own school and its linked branches are excluded.</p>${commissionTable(data.commissions)}</section></div>`;
 }
 function marketerEmailLabel(m){
   if(m.status!=="invited") return m.status==="active"?"Activated":"Access disabled";
@@ -735,10 +737,10 @@ function ownerMarketerPage(){
   const data=ownerMarketerData||{marketers:[],referrals:[],commissions:[],schools:[]};
   const available=data.schools.filter(s=>!data.referrals.some(r=>r.school_id===s.id&&r.status==="approved"));
   return heading("Marketers & commissions","Invite marketers, approve one referral per school and record confirmed commission payouts.",'<button class="button secondary" id="refresh-owner-marketers">Refresh</button>')+commissionCards(data.commissions)+`<div class="stack">
-    <section class="panel"><h2>Invite marketer</h2><form id="marketer-invite-form"><div class="form-grid"><div class="field"><label for="marketer-name">Full name</label><input id="marketer-name" name="name" maxlength="120" required></div><div class="field"><label for="marketer-email">Email address</label><input id="marketer-email" name="email" type="email" maxlength="254" required></div></div><div class="form-actions"><button class="button" ${ownerMarketerData?"":"disabled"}>Send activation email</button></div><div id="marketer-owner-error" class="error" role="alert"></div></form>${marketerInviteMessage?`<div class="note" role="status">${esc(marketerInviteMessage)}</div>`:""}${marketerInviteLink?`<div class="note"><label for="marketer-invite-link">Private invitation link (expires in 7 days)</label><input id="marketer-invite-link" readonly value="${esc(marketerInviteLink)}"><button class="button secondary" id="copy-marketer-invite">Copy invitation link</button><p>You can also share this link privately with the invited marketer if needed.</p></div>`:""}</section>
+    <section class="panel"><h2>Invite marketer</h2><p>Access is invitation-only. Activated marketers sign in through the <a href="/?workspace=marketer" target="_blank" rel="noopener">private marketer portal</a>, not the school dashboard.</p><form id="marketer-invite-form"><div class="form-grid"><div class="field"><label for="marketer-name">Full name</label><input id="marketer-name" name="name" maxlength="120" required></div><div class="field"><label for="marketer-email">Email address</label><input id="marketer-email" name="email" type="email" maxlength="254" required></div></div><div class="form-actions"><button class="button" ${ownerMarketerData?"":"disabled"}>Send activation email</button></div><div id="marketer-owner-error" class="error" role="alert"></div></form>${marketerInviteMessage?`<div class="note" role="status">${esc(marketerInviteMessage)}</div>`:""}${marketerInviteLink?`<div class="note"><label for="marketer-invite-link">Private invitation link (expires in 7 days)</label><input id="marketer-invite-link" readonly value="${esc(marketerInviteLink)}"><button class="button secondary" id="copy-marketer-invite">Copy invitation link</button><p>You can also share this link privately with the invited marketer if needed.</p></div>`:""}</section>
     <section class="panel"><h2>Marketer accounts</h2>${table(["Name","Email","Status","Invitation email","Action"],data.marketers.map(m=>`<tr><td>${esc(m.full_name)}</td><td>${esc(m.email)}</td><td>${esc(m.status)}</td><td><span class="badge ${m.status==="invited"&&m.invite_delivery_status!=="sent"?"amber":""}">${esc(marketerEmailLabel(m))}</span>${m.status==="invited"&&m.invite_email_sent_at?`<span class="sub">${platformDate(m.invite_email_sent_at)}</span>`:""}${m.status==="invited"&&m.invite_delivery_status==="failed"?`<span class="sub">${esc(marketerEmailError(m.invite_delivery_error))}</span>`:""}${m.status==="invited"&&m.invite_delivery_status==="sending"&&!marketerEmailSending(m)?'<span class="sub">Delivery status unavailable. Resend if needed.</span>':""}</td><td>${m.status==="invited"?`<button class="text-button marketer-reissue" data-id="${esc(m.id)}" ${marketerEmailSending(m)?"disabled":""}>Resend invitation email</button>`:`<button class="text-button marketer-access" data-id="${esc(m.id)}" data-status="${m.status==="active"?"disabled":"active"}">${m.status==="active"?"Disable access":"Enable access"}</button>`}</td></tr>`).join(""))}</section>
-    <section class="panel"><h2>Pending referrals</h2><p>Match a referral to the correct school workspace before its first paid subscription. A school can belong to only one marketer.</p>${data.referrals.filter(r=>r.status==="pending").map(r=>`<article class="admission-card"><div><h3>${esc(r.school_name)}</h3><p>${esc(r.marketer_name)} · ${esc(r.region||"Unspecified region")}</p><p>${esc(r.contact_name||"")} · ${esc(r.contact_email||"")} · ${esc(r.contact_phone||"")}</p><p>${esc(r.notes||"")}</p></div><form class="referral-review" data-id="${esc(r.id)}"><div class="form-grid"><div class="field"><label>School workspace</label><select name="schoolId"><option value="">Choose the verified school</option>${available.map(s=>`<option value="${esc(s.id)}">${esc(s.name)} · ${esc(s.status)}</option>`).join("")}</select></div><div class="field"><label>Review reason</label><input name="reason" maxlength="300" required></div></div><div class="form-actions"><button class="button" name="action" value="approve">Approve referral</button><button class="button secondary" name="action" value="reject">Reject referral</button></div><div class="error" role="alert"></div></form></article>`).join("")||"<p>No pending referrals.</p>"}</section>
-    <section class="panel"><h2>Referral history</h2>${table(["Marketer","School","Status","Review reason"],data.referrals.filter(r=>r.status!=="pending").map(r=>`<tr><td>${esc(r.marketer_name)}</td><td>${esc(r.official_school_name||r.school_name)}</td><td>${esc(r.status)}</td><td>${esc(r.review_reason||"—")}</td></tr>`).join(""))}</section>
+    <section class="panel"><h2>Pending referrals</h2><p>Match a referral to the correct school workspace before its first paid subscription. A school can belong to only one marketer. A marketer cannot earn commission from their own school or its linked branches.</p>${data.referrals.filter(r=>r.status==="pending").map(r=>`<article class="admission-card"><div><h3>${esc(r.school_name)}</h3><p>${esc(r.marketer_name)} · ${esc(r.region||"Unspecified region")}</p><p>${esc(r.contact_name||"")} · ${esc(r.contact_email||"")} · ${esc(r.contact_phone||"")}</p><p>${esc(r.notes||"")}</p></div><form class="referral-review" data-id="${esc(r.id)}"><div class="form-grid"><div class="field"><label>School workspace</label><select name="schoolId"><option value="">Choose the verified school</option>${available.map(s=>`<option value="${esc(s.id)}">${esc(s.name)} · ${esc(s.status)}</option>`).join("")}</select></div><div class="field"><label>Review reason</label><input name="reason" maxlength="300" required></div></div><div class="form-actions"><button class="button" name="action" value="approve">Approve referral</button><button class="button secondary" name="action" value="reject">Reject referral</button></div><div class="error" role="alert"></div></form></article>`).join("")||"<p>No pending referrals.</p>"}</section>
+    <section class="panel"><h2>Referral history</h2>${table(["Marketer","School","Status","Review reason"],data.referrals.filter(r=>r.status!=="pending").map(r=>`<tr><td>${esc(r.marketer_name)}</td><td>${esc(r.official_school_name||r.school_name)}</td><td>${esc(r.status)}${r.own_school_conflict?'<span class="sub">Own school — no commission</span>':""}</td><td>${esc(r.review_reason||"—")}</td></tr>`).join(""))}</section>
     <section class="panel"><h2>Commission ledger</h2><p>Record external payouts and confirmed subscription refunds here. No money is sent automatically. Refunds after payout show an amount to recover.</p>${commissionTable(data.commissions,true)}</section></div>`;
 }
 async function loadMarketerWorkspace(){
@@ -809,6 +811,7 @@ async function platformApi(path, options = {}) {
       "Content-Type": "application/json",
       Authorization: "Bearer " + accessToken,
       ...options.headers,
+      "X-Workspace": isMarketer?"marketer":"platform",
     },
   });
   if (response.status === 401) {
@@ -819,6 +822,7 @@ async function platformApi(path, options = {}) {
         "Content-Type": "application/json",
         Authorization: "Bearer " + accessToken,
         ...options.headers,
+        "X-Workspace": isMarketer?"marketer":"platform",
       },
     });
   }
@@ -851,14 +855,16 @@ async function loadProgrammes() {
   schoolProgrammes = (await schoolApi("/api/school/programmes")).programmes;
 }
 async function schoolApi(path, options = {}) {
+  if(isMarketer) throw Error("Switch to an authorized school workspace first.");
   accessToken = await authenticatedToken();
   let response = await fetch(path, {
     ...options,
     headers: {
       "Content-Type": "application/json",
       Authorization: "Bearer " + accessToken,
-      "X-School-Id": activeSchool?.id || "",
       ...options.headers,
+      "X-Workspace": "school",
+      "X-School-Id": activeSchool?.id || "",
     },
   });
   if (response.status === 401) {
@@ -868,8 +874,9 @@ async function schoolApi(path, options = {}) {
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer " + accessToken,
-      "X-School-Id": activeSchool?.id || "",
         ...options.headers,
+        "X-Workspace": "school",
+        "X-School-Id": activeSchool?.id || "",
       },
     });
   }
@@ -4412,16 +4419,45 @@ async function showPortal(session) {
     layout = $(".layout"),
     email = session?.user?.email || "";
   accessToken = await authenticatedToken(true);
-  const response = await fetch("/api/me", {
-    headers: { Authorization: "Bearer " + accessToken, "X-School-Id": new URLSearchParams(location.search).get("school") || "" },
-  });
-  const account = await response.json();
-  if (!response.ok) throw Error(account.error || "Account access unavailable.");
-  isPlatformOwner = account.user.role === "platform_owner";
+  const params=new URLSearchParams(location.search);
+  const workspace=params.get("workspace")||(params.has("school")?"school":"");
+  const getAccount=(selected,school="")=>fetch("/api/me",{headers:{
+    Authorization:"Bearer "+accessToken,"X-Workspace":selected,"X-School-Id":school
+  }});
+  let response=await getAccount(workspace,params.get("school")||"");
+  // Do not fall back from a denied marketer login into the school portal.
+  // A stale school selection may fall back to another authorized school.
+  if(response.status===403&&workspace==="school") response=await getAccount("");
+  const account=await response.json();
+  if(!response.ok) throw Error(account.error||"Account access unavailable.");
+  isPlatformOwner=account.user.role==="platform_owner";
   isMarketer=account.user.role==="marketer";
+  availableWorkspaces=isMarketer?[]:(account.workspaces||[]).filter(w=>w.kind==="school");
   marketerData=null;ownerMarketerData=null;marketerInviteLink="";marketerInviteMessage="";
-  activeSchool = account.school;
-  if(isMarketer){schoolDataLive=false;state=seed();feeBalances=new Map();scholarships=[];schoolFeeRates=[];history.replaceState({}, "",location.pathname+"#marketer");}
+  activeSchool=account.school;
+  if(isMarketer){
+    schoolDataLive=false;state=seed();feeBalances=new Map();scholarships=[];schoolFeeRates=[];
+    history.replaceState({}, "",location.pathname+"?workspace=marketer#marketer");
+  }else if(activeSchool){
+    const hash=location.hash==="#marketer"?"#dashboard":location.hash;
+    history.replaceState({},"",location.pathname+"?workspace=school&school="+encodeURIComponent(activeSchool.id)+hash);
+  }
+  // School navigation contains only schools; marketers use the private sign-in link.
+  const switcher=$("#workspace-switcher");
+  switcher.hidden=isMarketer||availableWorkspaces.length<2;
+  switcher.innerHTML=availableWorkspaces.map(w=>
+    `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join("");
+  switcher.value=activeSchool?.id||"";
+  switcher.onchange=()=>{
+    const selected=availableWorkspaces.find(w=>switcher.value===w.id);
+    if(!selected)return;
+    const destination=new URL(location.pathname,location.origin);
+    destination.searchParams.set("workspace","school");
+    destination.searchParams.set("school",selected.id);
+    destination.hash="dashboard";
+    switcher.value=activeSchool?.id||"";
+    location.assign(destination.href);
+  };
   role =
     account.user.role === "teacher"
       ? "Teacher"
@@ -4471,6 +4507,13 @@ async function showPortal(session) {
   if (storageWarning)
     toast("Stored demo data could not be read; fictional examples loaded.");
 }
+function isMarketerEntry(){
+  const params=new URLSearchParams(location.search);
+  return params.get("workspace")==="marketer"||params.has("marketerInvite");
+}
+function privateLoginPath(){
+  return location.pathname+(isMarketerEntry()?"?workspace=marketer":"");
+}
 function showLogin(message = "") {
   const authScreen = $("#auth-screen"),
     layout = $(".layout");
@@ -4479,9 +4522,12 @@ function showLogin(message = "") {
   authScreen.hidden = false;
   authScreen.style.display = "grid";
   showAuthPanel("login-panel");
+  setText("#login-title",isMarketerEntry()?"Sign in to the marketer portal":"Sign in to your school");
+  setText("#login-description",isMarketerEntry()?"Invitation-only access. Use the email address approved for your marketer account.":"Use the account created for your school portal.");
   setText("#login-error", message);
 }
 async function initializeAuth() {
+  showLogin();
   const params = new URLSearchParams(location.search),
     resetToken = params.get("token"),
     inviteToken = params.get("marketerInvite") || params.get("invite"),
@@ -4494,6 +4540,9 @@ async function initializeAuth() {
   if (inviteToken) {
     showLogin();
     showAuthPanel("invitation-panel");
+    const returnLogin=$("#marketer-return-login");
+    returnLogin.hidden=!marketerInvitation;
+    returnLogin.innerHTML=marketerInvitation?'<a href="/?workspace=marketer">Already activated? Sign in to the marketer portal</a>':"";
     try {
       const response = await fetch(
           `${marketerInvitation?"/api/marketer/invitations/":"/api/invitations/"}${encodeURIComponent(inviteToken)}`,
@@ -4503,7 +4552,7 @@ async function initializeAuth() {
       if(marketerInvitation){
         $("#invitation-title").textContent="Join as a marketer";
         $("#invitation-panel .eyebrow").textContent="MARKETER INVITATION";
-        $("#invitation-details").textContent="Create your private marketer account to track referrals and commission.";
+        $("#invitation-details").textContent="Use your existing school account, or create an account if you are new. Sign in with the invited email.";
         $("#invitation-name").value=data.invitation.full_name;
         $("#invitation-email").value=data.invitation.email;
         const session=sessionFromResult(await auth.getSession());
@@ -4529,7 +4578,9 @@ async function initializeAuth() {
       await showPortal(session);
       return;
     }
-  } catch {}
+  } catch(err) {
+    showLogin(err.message||"Account access unavailable.");return;
+  }
   showLogin();
 }
 $("#login-form").onsubmit = async (e) => {
@@ -4573,10 +4624,10 @@ async function acceptInvitation(token, session, marketerInvitation=false) {
   if (!response.ok)
     throw Error(data.error || "Unable to activate this school.");
   if(marketerInvitation){
-    history.replaceState({},"",location.pathname+"#marketer");
+    history.replaceState({},"",location.pathname+"?workspace=marketer#marketer");
     await showPortal(session);toast("Marketer account activated.");return;
   }
-  history.replaceState({}, "", location.pathname + "?school=" + encodeURIComponent(data.schoolId));
+  history.replaceState({}, "", location.pathname + "?workspace=school&school=" + encodeURIComponent(data.schoolId));
   await showPortal(session);
   toast(
     data.trialGranted
@@ -4628,8 +4679,12 @@ $("#sign-out").onclick = async () => {
   try {
     await auth.signOut();
   } finally {
-    isMarketer=false;isPlatformOwner=false;marketerData=null;ownerMarketerData=null;marketerInviteLink="";marketerInviteMessage="";accessToken="";
-    showLogin("You have signed out.");
+    const loginPath=privateLoginPath();
+    isMarketer=false;isPlatformOwner=false;availableWorkspaces=[];activeSchool=null;schoolDataLive=false;marketerData=null;ownerMarketerData=null;marketerInviteLink="";marketerInviteMessage="";accessToken="";
+    $("#workspace-switcher").hidden=true;
+    history.replaceState({},"",loginPath);
+    // Reset in-memory records before a different account signs in.
+    location.reload();
   }
 };
 $("#forgot-password").onclick = () => {
@@ -4650,10 +4705,13 @@ $("#reset-request-form").onsubmit = async (e) => {
   button.textContent = "Sending…";
   message.textContent = "";
   try {
+    const resetUrl=new URL(location.pathname,location.origin);
+    resetUrl.searchParams.set("password-reset","1");
+    if(isMarketerEntry()) resetUrl.searchParams.set("workspace","marketer");
     const result = await auth.requestPasswordReset({
       email,
-      redirectTo: location.origin + "/?password-reset=1",
-      callbackURL: location.origin + "/?password-reset=1",
+      redirectTo: resetUrl.href,
+      callbackURL: resetUrl.href,
     });
     if (result?.error)
       throw Error(result.error.message || "Unable to send the password email.");
@@ -4685,7 +4743,7 @@ $("#reset-password-form").onsubmit = async (e) => {
     const result = await auth.resetPassword({ newPassword: password, token });
     if (result?.error)
       throw Error(result.error.message || "Unable to save the password.");
-    history.replaceState({}, "", location.pathname);
+    history.replaceState({}, "", privateLoginPath());
     showLogin("Password saved. You can now sign in.");
   } catch (err) {
     error.textContent =

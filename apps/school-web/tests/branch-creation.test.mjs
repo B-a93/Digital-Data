@@ -1,3 +1,4 @@
+import {requireSchoolMembership} from "../account-workspaces.mjs";
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -48,11 +49,11 @@ test('email failure keeps saved branch and gives retry instruction',async()=>{
 test('workspace selection is checked against authenticated membership',async()=>{
  const block=source.slice(source.indexOf('async function requireSchoolContext('),source.indexOf('function requireRole('));
  let argsSeen;
- const fn=new Function('verifyAuthenticatedUser','query',block+';return requireSchoolContext;')(
+ const fn=new Function('verifyAuthenticatedUser','query','requireSchoolMembership',block+';return requireSchoolContext;')(
    async()=>({id:'user',email:'user@example.com'}),async(sql,args)=>{
      argsSeen=args;assert.ok(sql.includes('s.id::text=$2'));assert.ok(sql.includes('su.auth_user_id=$1'));
      return {rows:args[1]==='allowed'?[{school_id:'allowed',role:'administrator'}]:[]};
-   });
+   },requireSchoolMembership);
  assert.equal((await fn({headers:{'x-school-id':'allowed'}})).school_id,'allowed');
  await assert.rejects(()=>fn({headers:{'x-school-id':'unrelated'}}),{status:403});
  assert.equal(argsSeen[0],'user');assert.equal(argsSeen[1],'unrelated');

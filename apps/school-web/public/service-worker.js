@@ -1,4 +1,4 @@
-const CACHE_NAME = "school-portal-shell-v36";
+const CACHE_NAME = "school-portal-shell-v38";
 const APP_SHELL = [
   "/",
   "/style.css",
