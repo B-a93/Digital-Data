@@ -137,6 +137,84 @@ CREATE UNIQUE INDEX IF NOT EXISTS platform_annual_receipt_reference_idx
   ON platform_subscription_payments(school_id,payment_method,payment_reference) WHERE quote_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS platform_quote_school_idx ON platform_subscription_quotes(school_id,ends_on DESC);
 
+-- Marketers are independent authenticated accounts, not school staff.
+CREATE TABLE IF NOT EXISTS platform_marketers (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  full_name text NOT NULL,
+  email text NOT NULL UNIQUE CHECK (email=lower(email)),
+  status text NOT NULL DEFAULT 'invited' CHECK (status IN ('invited','active','disabled')),
+  auth_user_id text UNIQUE,
+  invite_hash text UNIQUE,
+  invite_expires_at timestamptz,
+  activated_at timestamptz,
+  created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_by text,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS marketer_referrals (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  marketer_id uuid NOT NULL REFERENCES platform_marketers(id) ON DELETE RESTRICT,
+  school_name text NOT NULL,
+  region text NOT NULL DEFAULT '',
+  contact_name text,
+  contact_email text,
+  contact_phone text,
+  notes text,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+  school_id uuid REFERENCES schools(id) ON DELETE SET NULL,
+  official_school_name text,
+  review_reason text,
+  reviewed_by text,
+  reviewed_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS marketer_one_school_idx ON marketer_referrals(school_id) WHERE status='approved' AND school_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS marketer_one_lead_idx ON marketer_referrals(marketer_id,lower(school_name),lower(region)) WHERE status IN ('pending','approved');
+CREATE TABLE IF NOT EXISTS marketer_commissions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  marketer_id uuid NOT NULL REFERENCES platform_marketers(id) ON DELETE RESTRICT,
+  referral_id uuid NOT NULL REFERENCES marketer_referrals(id) ON DELETE RESTRICT,
+  source_payment_id uuid NOT NULL UNIQUE,
+  school_name text NOT NULL,
+  payment_date date NOT NULL,
+  received_bututs bigint NOT NULL CHECK (received_bututs > 0),
+  rate_bps integer NOT NULL DEFAULT 1500 CHECK (rate_bps=1500),
+  earned_bututs bigint NOT NULL CHECK (earned_bututs >= 0),
+  payout_amount_bututs bigint CHECK (payout_amount_bututs > 0),
+  payout_reference text,
+  paid_at timestamptz,
+  paid_by text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS marketer_commissions_marketer_idx ON marketer_commissions(marketer_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS marketer_commission_refunds (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  commission_id uuid NOT NULL REFERENCES marketer_commissions(id) ON DELETE RESTRICT,
+  amount_bututs bigint NOT NULL CHECK (amount_bututs > 0),
+  reference text NOT NULL,
+  reason text NOT NULL,
+  recorded_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE(commission_id,reference)
+);
+-- Receipt insertion, not a quotation or tuition payment, creates exactly one earning.
+-- No backfill: approved referrals accrue from future confirmed subscription receipts.
+CREATE OR REPLACE FUNCTION accrue_marketer_commission() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO marketer_commissions(marketer_id,referral_id,source_payment_id,school_name,payment_date,received_bututs,rate_bps,earned_bututs)
+  SELECT r.marketer_id,r.id,NEW.id,COALESCE(r.official_school_name,r.school_name),NEW.paid_on,NEW.amount_bututs,1500,
+    round(NEW.amount_bututs::numeric * 1500 / 10000)::bigint
+  FROM marketer_referrals r
+  WHERE NEW.quote_id IS NOT NULL AND r.school_id=NEW.school_id AND r.status='approved'
+    AND r.reviewed_at<=clock_timestamp() AND NEW.paid_on>=r.reviewed_at::date
+  ON CONFLICT(source_payment_id) DO NOTHING;
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS accrue_marketer_commission_on_receipt ON platform_subscription_payments;
+CREATE TRIGGER accrue_marketer_commission_on_receipt AFTER INSERT ON platform_subscription_payments
+  FOR EACH ROW EXECUTE FUNCTION accrue_marketer_commission();
+
 CREATE TABLE IF NOT EXISTS school_data_deletions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   school_id uuid NOT NULL,
@@ -446,6 +524,46 @@ CREATE TABLE IF NOT EXISTS fee_adjustments (
 );
 CREATE INDEX IF NOT EXISTS fee_adjustments_charge_idx
   ON fee_adjustments(school_id,charge_id,created_at);
+
+-- Link new fee receipts and explicit scholarship awards; prior receipts stay unallocated.
+CREATE TABLE IF NOT EXISTS student_scholarships (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  student_id uuid NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  charge_id uuid NOT NULL UNIQUE REFERENCES fee_charges(id) ON DELETE CASCADE,
+  funding_type text NOT NULL CHECK (funding_type IN ('waiver','sponsor')),
+  coverage text NOT NULL CHECK (coverage IN ('full','partial')),
+  amount_bututs bigint NOT NULL CHECK (amount_bututs > 0),
+  sponsor text,
+  reason text NOT NULL,
+  academic_year text NOT NULL,
+  term text NOT NULL,
+  approved_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (funding_type <> 'sponsor' OR sponsor IS NOT NULL)
+);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS fee_charge_id uuid REFERENCES fee_charges(id) ON DELETE SET NULL;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS scholarship_id uuid REFERENCES student_scholarships(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS school_scholarship_idx ON student_scholarships(school_id,student_id,academic_year,term);
+CREATE INDEX IF NOT EXISTS payment_fee_charge_idx ON payments(school_id,fee_charge_id) WHERE fee_charge_id IS NOT NULL;
+-- Defense in depth: linked fee, scholarship and receipt must belong to the same student and school.
+CREATE UNIQUE INDEX IF NOT EXISTS fee_charges_identity_idx ON fee_charges(id,school_id,student_id);
+CREATE UNIQUE INDEX IF NOT EXISTS scholarship_identity_idx ON student_scholarships(id,school_id,student_id,charge_id);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='scholarship_charge_school_student_fk' AND conrelid='student_scholarships'::regclass) THEN
+    ALTER TABLE student_scholarships ADD CONSTRAINT scholarship_charge_school_student_fk
+      FOREIGN KEY(charge_id,school_id,student_id) REFERENCES fee_charges(id,school_id,student_id) ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='payment_charge_school_student_fk' AND conrelid='payments'::regclass) THEN
+    ALTER TABLE payments ADD CONSTRAINT payment_charge_school_student_fk
+      FOREIGN KEY(fee_charge_id,school_id,student_id) REFERENCES fee_charges(id,school_id,student_id) DEFERRABLE INITIALLY DEFERRED;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='payment_scholarship_school_student_fk' AND conrelid='payments'::regclass) THEN
+    ALTER TABLE payments ADD CONSTRAINT payment_scholarship_school_student_fk
+      FOREIGN KEY(scholarship_id,school_id,student_id,fee_charge_id) REFERENCES student_scholarships(id,school_id,student_id,charge_id) DEFERRABLE INITIALLY DEFERRED;
+  END IF;
+END $$;
+
 
 CREATE TABLE IF NOT EXISTS assessments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
