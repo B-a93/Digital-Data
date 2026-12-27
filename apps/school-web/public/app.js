@@ -123,6 +123,7 @@ let view = "dashboard",
   marketerData = null,
   ownerMarketerData = null,
   marketerInviteLink = "",
+  marketerInviteMessage = "",
   activeSchool = null,
   schoolDataLive = false,
   schoolClassIds = new Map(),
@@ -720,12 +721,22 @@ function marketerPage(){
     <section class="panel"><h2>My schools</h2>${table(["School","Region","Review status","Subscription status"],data.referrals.map(r=>`<tr><td>${esc(r.official_school_name||r.school_name)}</td><td>${esc(r.region||"—")}</td><td>${esc(r.status)}${r.status==="rejected"?`<span class="sub">${esc(r.review_reason||"")}</span>`:""}</td><td>${esc(referralBilling(r))}</td></tr>`).join(""))}</section>
     <section class="panel"><h2>Commission history</h2><p>15% of each confirmed annual subscription receipt after discounts and refunds. Free trials and unpaid quotes do not earn commission.</p>${commissionTable(data.commissions)}</section></div>`;
 }
+function marketerEmailLabel(m){
+  if(m.status!=="invited") return m.status==="active"?"Activated":"Access disabled";
+  return ({not_sent:"Email not sent",sending:"Sending email",sent:"Email sent",failed:"Email failed"})[m.invite_delivery_status]||"Email not sent";
+}
+function marketerEmailError(code){
+  return ({smtp_not_configured:"Email service is not configured.",smtp_auth_failed:"Email service sign-in failed.",smtp_connection_failed:"Cannot connect to the email server.",recipient_rejected:"The email server rejected the recipient.",portal_url_invalid:"The portal email link is not configured correctly.",email_failed:"The invitation email could not be sent."})[code]||"";
+}
+function marketerEmailSending(m){
+  return m.invite_delivery_status==="sending"&&m.invite_delivery_started_at&&Date.now()-new Date(m.invite_delivery_started_at).getTime()<120000;
+}
 function ownerMarketerPage(){
   const data=ownerMarketerData||{marketers:[],referrals:[],commissions:[],schools:[]};
   const available=data.schools.filter(s=>!data.referrals.some(r=>r.school_id===s.id&&r.status==="approved"));
   return heading("Marketers & commissions","Invite marketers, approve one referral per school and record confirmed commission payouts.",'<button class="button secondary" id="refresh-owner-marketers">Refresh</button>')+commissionCards(data.commissions)+`<div class="stack">
-    <section class="panel"><h2>Invite marketer</h2><form id="marketer-invite-form"><div class="form-grid"><div class="field"><label for="marketer-name">Full name</label><input id="marketer-name" name="name" maxlength="120" required></div><div class="field"><label for="marketer-email">Email address</label><input id="marketer-email" name="email" type="email" maxlength="254" required></div></div><div class="form-actions"><button class="button" ${ownerMarketerData?"":"disabled"}>Create private invitation</button></div><div id="marketer-owner-error" class="error" role="alert"></div></form>${marketerInviteLink?`<div class="note"><label for="marketer-invite-link">Private invitation link (expires in 7 days)</label><input id="marketer-invite-link" readonly value="${esc(marketerInviteLink)}"><button class="button secondary" id="copy-marketer-invite">Copy invitation link</button><p>Share privately with the invited marketer.</p></div>`:""}</section>
-    <section class="panel"><h2>Marketer accounts</h2>${table(["Name","Email","Status","Action"],data.marketers.map(m=>`<tr><td>${esc(m.full_name)}</td><td>${esc(m.email)}</td><td>${esc(m.status)}</td><td>${m.status==="invited"?`<button class="text-button marketer-reissue" data-id="${esc(m.id)}">Reissue invitation</button>`:`<button class="text-button marketer-access" data-id="${esc(m.id)}" data-status="${m.status==="active"?"disabled":"active"}">${m.status==="active"?"Disable access":"Enable access"}</button>`}</td></tr>`).join(""))}</section>
+    <section class="panel"><h2>Invite marketer</h2><form id="marketer-invite-form"><div class="form-grid"><div class="field"><label for="marketer-name">Full name</label><input id="marketer-name" name="name" maxlength="120" required></div><div class="field"><label for="marketer-email">Email address</label><input id="marketer-email" name="email" type="email" maxlength="254" required></div></div><div class="form-actions"><button class="button" ${ownerMarketerData?"":"disabled"}>Send activation email</button></div><div id="marketer-owner-error" class="error" role="alert"></div></form>${marketerInviteMessage?`<div class="note" role="status">${esc(marketerInviteMessage)}</div>`:""}${marketerInviteLink?`<div class="note"><label for="marketer-invite-link">Private invitation link (expires in 7 days)</label><input id="marketer-invite-link" readonly value="${esc(marketerInviteLink)}"><button class="button secondary" id="copy-marketer-invite">Copy invitation link</button><p>You can also share this link privately with the invited marketer if needed.</p></div>`:""}</section>
+    <section class="panel"><h2>Marketer accounts</h2>${table(["Name","Email","Status","Invitation email","Action"],data.marketers.map(m=>`<tr><td>${esc(m.full_name)}</td><td>${esc(m.email)}</td><td>${esc(m.status)}</td><td><span class="badge ${m.status==="invited"&&m.invite_delivery_status!=="sent"?"amber":""}">${esc(marketerEmailLabel(m))}</span>${m.status==="invited"&&m.invite_email_sent_at?`<span class="sub">${platformDate(m.invite_email_sent_at)}</span>`:""}${m.status==="invited"&&m.invite_delivery_status==="failed"?`<span class="sub">${esc(marketerEmailError(m.invite_delivery_error))}</span>`:""}${m.status==="invited"&&m.invite_delivery_status==="sending"&&!marketerEmailSending(m)?'<span class="sub">Delivery status unavailable. Resend if needed.</span>':""}</td><td>${m.status==="invited"?`<button class="text-button marketer-reissue" data-id="${esc(m.id)}" ${marketerEmailSending(m)?"disabled":""}>Resend invitation email</button>`:`<button class="text-button marketer-access" data-id="${esc(m.id)}" data-status="${m.status==="active"?"disabled":"active"}">${m.status==="active"?"Disable access":"Enable access"}</button>`}</td></tr>`).join(""))}</section>
     <section class="panel"><h2>Pending referrals</h2><p>Match a referral to the correct school workspace before its first paid subscription. A school can belong to only one marketer.</p>${data.referrals.filter(r=>r.status==="pending").map(r=>`<article class="admission-card"><div><h3>${esc(r.school_name)}</h3><p>${esc(r.marketer_name)} · ${esc(r.region||"Unspecified region")}</p><p>${esc(r.contact_name||"")} · ${esc(r.contact_email||"")} · ${esc(r.contact_phone||"")}</p><p>${esc(r.notes||"")}</p></div><form class="referral-review" data-id="${esc(r.id)}"><div class="form-grid"><div class="field"><label>School workspace</label><select name="schoolId"><option value="">Choose the verified school</option>${available.map(s=>`<option value="${esc(s.id)}">${esc(s.name)} · ${esc(s.status)}</option>`).join("")}</select></div><div class="field"><label>Review reason</label><input name="reason" maxlength="300" required></div></div><div class="form-actions"><button class="button" name="action" value="approve">Approve referral</button><button class="button secondary" name="action" value="reject">Reject referral</button></div><div class="error" role="alert"></div></form></article>`).join("")||"<p>No pending referrals.</p>"}</section>
     <section class="panel"><h2>Referral history</h2>${table(["Marketer","School","Status","Review reason"],data.referrals.filter(r=>r.status!=="pending").map(r=>`<tr><td>${esc(r.marketer_name)}</td><td>${esc(r.official_school_name||r.school_name)}</td><td>${esc(r.status)}</td><td>${esc(r.review_reason||"—")}</td></tr>`).join(""))}</section>
     <section class="panel"><h2>Commission ledger</h2><p>Record external payouts and confirmed subscription refunds here. No money is sent automatically. Refunds after payout show an amount to recover.</p>${commissionTable(data.commissions,true)}</section></div>`;
@@ -751,14 +762,23 @@ function wireMarketers(){
   if(view!=="platform-marketers")return;
   $("#refresh-owner-marketers").onclick=loadOwnerMarketers;
   const post=(path,data)=>platformApi("/api/platform/marketers"+path,{method:"POST",body:JSON.stringify(data)});
-  const invitation=async result=>{marketerInviteLink=new URL("/?marketerInvite="+encodeURIComponent(result.token),location.origin).href;await loadOwnerMarketers();};
+  const invitation=async result=>{
+    marketerInviteLink=result.link||(result.token?new URL("/?marketerInvite="+encodeURIComponent(result.token),location.origin).href:"");
+    marketerInviteMessage=result.deliveryStatus==="sent"?"Activation email accepted by the email server. The marketer should check their inbox and spam folder."
+      :result.deliveryStatus==="failed"?"Invitation saved, but email sending failed. "+marketerEmailError(result.deliveryError)+" Resend the email or share the private link."
+      :result.deliveryStatus==="superseded"?"The invitation has changed or already been activated. Refresh the account list."
+      :"Invitation saved. Email delivery status is unavailable. Refresh the account list or share the private link if shown.";
+    await loadOwnerMarketers();
+    if(view==="platform-marketers"&&isPlatformOwner) render();
+    toast(marketerInviteMessage);
+  };
   $("#marketer-invite-form").onsubmit=async e=>{
-    e.preventDefault();const button=e.currentTarget.querySelector(".button"),d=Object.fromEntries(new FormData(e.currentTarget));button.disabled=true;
+    e.preventDefault();const button=e.currentTarget.querySelector(".button"),d=Object.fromEntries(new FormData(e.currentTarget));button.disabled=true;button.textContent="Sending…";
     try{await invitation(await post("",d));}
-    catch(err){setText("#marketer-owner-error",err.message);button.disabled=false;}
+    catch(err){setText("#marketer-owner-error",err.message);button.disabled=false;button.textContent="Send activation email";}
   };
   if($("#copy-marketer-invite"))$("#copy-marketer-invite").onclick=async()=>{try{await navigator.clipboard.writeText(marketerInviteLink);toast("Invitation link copied.");}catch{ $("#marketer-invite-link").select();toast("Select and copy the link.");}};
-  document.querySelectorAll(".marketer-reissue").forEach(b=>b.onclick=async()=>{if(!confirm("Reissue this invitation? The old link will stop working."))return;b.disabled=true;try{await invitation(await post("/invite",{marketerId:b.dataset.id}));}catch(err){toast(err.message);b.disabled=false;}});
+  document.querySelectorAll(".marketer-reissue").forEach(b=>b.onclick=async()=>{if(!confirm("Resend the activation email? The old link will stop working."))return;b.disabled=true;try{await invitation(await post("/invite",{marketerId:b.dataset.id}));}catch(err){toast(err.message);b.disabled=false;}});
   document.querySelectorAll(".marketer-access").forEach(b=>b.onclick=async()=>{if(!confirm("Change marketer access? Existing earned commissions are preserved."))return;b.disabled=true;try{await post("/access",{marketerId:b.dataset.id,status:b.dataset.status});await loadOwnerMarketers();}catch(err){toast(err.message);b.disabled=false;}});
   document.querySelectorAll(".referral-review").forEach(form=>form.onsubmit=async e=>{
     e.preventDefault();const button=e.submitter,d=Object.fromEntries(new FormData(form));if(!button)return;
@@ -4399,7 +4419,7 @@ async function showPortal(session) {
   if (!response.ok) throw Error(account.error || "Account access unavailable.");
   isPlatformOwner = account.user.role === "platform_owner";
   isMarketer=account.user.role==="marketer";
-  marketerData=null;ownerMarketerData=null;marketerInviteLink="";
+  marketerData=null;ownerMarketerData=null;marketerInviteLink="";marketerInviteMessage="";
   activeSchool = account.school;
   if(isMarketer){schoolDataLive=false;state=seed();feeBalances=new Map();scholarships=[];schoolFeeRates=[];history.replaceState({}, "",location.pathname+"#marketer");}
   role =
@@ -4608,7 +4628,7 @@ $("#sign-out").onclick = async () => {
   try {
     await auth.signOut();
   } finally {
-    isMarketer=false;isPlatformOwner=false;marketerData=null;ownerMarketerData=null;marketerInviteLink="";accessToken="";
+    isMarketer=false;isPlatformOwner=false;marketerData=null;ownerMarketerData=null;marketerInviteLink="";marketerInviteMessage="";accessToken="";
     showLogin("You have signed out.");
   }
 };

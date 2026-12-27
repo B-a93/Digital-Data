@@ -1,3 +1,4 @@
+import {validMarketerEmail, sendMarketerInvitation} from "./mailer.mjs";
 import {createHash,randomBytes} from "node:crypto";
 export const MARKETER_RATE_BPS=1500;
 const err=(message,status=400)=>Object.assign(new Error(message),{status});
@@ -16,20 +17,69 @@ export async function marketerForUser(db,user) {
 }
 export async function createMarketer(client,data,owner,isOwnerEmail) {
   const name=clean(data.name,120),email=clean(data.email,254).toLowerCase();
-  if(!name||name.length>120||!emailValid(email)||isOwnerEmail(email)) throw err("Enter a separate marketer name and valid email.");
+  if(!name||name.length>120||!validMarketerEmail(email)||isOwnerEmail(email)) throw err("Enter a separate marketer name and valid email.");
   const token=randomBytes(32).toString("hex");
-  const result=(await client.query(`INSERT INTO platform_marketers(full_name,email,invite_hash,invite_expires_at,created_by)
-    VALUES($1,$2,$3,now()+interval '7 days',$4) ON CONFLICT(email) DO NOTHING RETURNING id`,[name,email,hash(token),owner.email])).rows[0];
-  if(!result) throw err("A marketer with this email already exists. Reissue the invitation if it is still pending.",409);
-  return {id:result.id,token};
+  const result=(await client.query(`INSERT INTO platform_marketers(full_name,email,invite_hash,invite_expires_at,created_by,invite_delivery_status,invite_delivery_started_at)
+    VALUES($1,$2,$3,now()+interval '7 days',$4,'sending',now()) ON CONFLICT(email) DO NOTHING
+    RETURNING id,email,full_name,invite_expires_at`,[name,email,hash(token),owner.email])).rows[0];
+  if(!result) throw err("A marketer with this email already exists. Use Resend invitation email if it is still pending.",409);
+  return {...result,token};
 }
 export async function renewMarketerInvite(client,id,owner) {
   if(!uuid(id)) throw err("Invalid marketer.");
   const token=randomBytes(32).toString("hex");
-  const result=(await client.query(`UPDATE platform_marketers SET invite_hash=$2,invite_expires_at=now()+interval '7 days',updated_by=$3,updated_at=now()
-    WHERE id=$1 AND status='invited' AND auth_user_id IS NULL RETURNING id`,[id,hash(token),owner.email])).rows[0];
-  if(!result) throw err("Only a pending invitation can be reissued.",409);
-  return {id,token};
+  const result=(await client.query(`UPDATE platform_marketers SET invite_hash=$2,invite_expires_at=now()+interval '7 days',updated_by=$3,updated_at=now(),
+    invite_delivery_status='sending',invite_delivery_started_at=now(),invite_delivery_finished_at=NULL,invite_delivery_error=NULL,invite_email_sent_at=NULL
+    WHERE id=$1 AND status='invited' AND auth_user_id IS NULL
+      AND (invite_delivery_status<>'sending' OR invite_delivery_started_at IS NULL OR invite_delivery_started_at<now()-interval '2 minutes')
+    RETURNING id,email,full_name,invite_expires_at`,[id,hash(token),owner.email])).rows[0];
+  if(!result) throw err("Only a pending invitation can be resent. If email is still being sent, wait two minutes and refresh.",409);
+  return {...result,token};
+}
+// The link is created only from the configured portal URL or the trusted production domain,
+// never from a request Host header. Store only the token hash, and send after the DB commit.
+export function marketerActivationLink(token,appBaseUrl="") {
+  if(!tokenValid(token)) throw err("Invalid invitation.");
+  const base=new URL(appBaseUrl||"https://school.elegantempireai.com");
+  if(base.protocol!=="https:" && !(base.protocol==="http:"&&["localhost","127.0.0.1"].includes(base.hostname)))
+    throw Object.assign(new Error("Invalid portal URL"),{code:"APP_BASE_URL"});
+  if(base.username||base.password) throw Object.assign(new Error("Invalid portal URL"),{code:"APP_BASE_URL"});
+  const url=new URL("/",base);
+  url.searchParams.set("marketerInvite",token);
+  return url.href;
+}
+function mailFailureCode(error) {
+  if(error?.code==="SMTP_NOT_CONFIGURED") return "smtp_not_configured";
+  if(error?.code==="EAUTH") return "smtp_auth_failed";
+  if(["ECONNECTION","ETIMEDOUT","ESOCKET","EDNS","ETLS"].includes(error?.code)) return "smtp_connection_failed";
+  if(["EENVELOPE","EMESSAGE"].includes(error?.code)) return "recipient_rejected";
+  if(error?.code==="APP_BASE_URL"||error?.code==="ERR_INVALID_URL") return "portal_url_invalid";
+  return "email_failed";
+}
+export async function deliverMarketerInvitation(db,invite,{appBaseUrl="",send=sendMarketerInvitation}={}) {
+  let link=null,deliveryStatus="sent",deliveryError=null;
+  try {
+    link=marketerActivationLink(invite.token,appBaseUrl);
+    await send({to:invite.email,name:invite.full_name,link,expiresAt:invite.invite_expires_at});
+  } catch(error) {
+    deliveryStatus="failed";
+    deliveryError=mailFailureCode(error);
+    // No activation link, SMTP credentials, recipient email or server reply in logs.
+    console.warn("[marketer-invitation] email attempt failed:",deliveryError);
+  }
+  try {
+    const saved=(await db.query(`UPDATE platform_marketers SET invite_delivery_status=$3,invite_delivery_finished_at=now(),invite_delivery_error=$4,
+      invite_email_sent_at=CASE WHEN $3='sent' THEN now() ELSE NULL END
+      WHERE id=$1 AND invite_hash=$2 AND status='invited' RETURNING id`,
+      [invite.id,hash(invite.token),deliveryStatus,deliveryError])).rows[0];
+    // If the marketer accepted or the invite was replaced while SMTP was working,
+    // avoid returning a stale link or overwriting the new invitation's status.
+    if(!saved) return {id:invite.id,deliveryStatus:"superseded",deliveryError:null};
+  } catch {
+    console.warn("[marketer-invitation] could not save delivery status");
+    return {id:invite.id,deliveryStatus:"unknown",deliveryError:null,link};
+  }
+  return {id:invite.id,deliveryStatus,deliveryError,link,token:invite.token};
 }
 export async function invitationDetails(db,token) {
   if(!tokenValid(token)) throw err("Invitation unavailable.",404);

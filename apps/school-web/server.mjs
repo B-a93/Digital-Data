@@ -1,4 +1,4 @@
-import { marketerForUser, createMarketer, renewMarketerInvite, invitationDetails, acceptMarketer, submitReferral, reviewReferral, commissionRowsSql, commissionView, changeCommission } from "./marketers.mjs";
+import { marketerForUser, createMarketer, renewMarketerInvite, deliverMarketerInvitation, invitationDetails, acceptMarketer, submitReferral, reviewReferral, commissionRowsSql, commissionView, changeCommission } from "./marketers.mjs";
 import { allocateFees, lockFinance, settleFee, awardScholarship } from "./school-fee-settlement.mjs";
 import { ANNUAL_BASE_RATE_BUTUTS, createAnnualQuote, recordAnnualInstallment, billingError } from "./annual-billing.mjs";
 import { branchRequest } from "./branches.mjs";
@@ -3179,7 +3179,7 @@ const server = http.createServer(async (req, res) => {
       const owner=await requirePlatformOwner(req);
       if(req.method==="GET") {
         const [marketers,referrals,commissions,schools]=await Promise.all([
-          query("SELECT id,full_name,email,status,invite_expires_at,created_at FROM platform_marketers ORDER BY full_name"),
+          query("SELECT id,full_name,email,status,invite_expires_at,created_at,invite_delivery_status,invite_delivery_started_at,invite_delivery_finished_at,invite_delivery_error,invite_email_sent_at FROM platform_marketers ORDER BY full_name"),
           query(`SELECT r.*,m.full_name AS marketer_name FROM marketer_referrals r JOIN platform_marketers m ON m.id=r.marketer_id ORDER BY r.created_at DESC`),
           query(commissionRowsSql+" ORDER BY c.created_at DESC"),
           query("SELECT id,name,status FROM schools WHERE status NOT IN ('cancelled','pending_deletion') ORDER BY name"),
@@ -3188,7 +3188,8 @@ const server = http.createServer(async (req, res) => {
       }
       if(req.method==="POST") {
         const data=await readJsonBody(req);
-        const result=await transaction(client=>createMarketer(client,data,owner,isPlatformOwnerEmail));
+        const invite=await transaction(client=>createMarketer(client,data,owner,isPlatformOwnerEmail));
+        const result=await deliverMarketerInvitation({query},invite,{appBaseUrl:baseUrl()});
         json(res,201,result);return;
       }
       json(res,405,{error:"Method not allowed"});return;
@@ -3197,8 +3198,12 @@ const server = http.createServer(async (req, res) => {
       const owner=await requirePlatformOwner(req);
       if(req.method!=="POST") {json(res,405,{error:"Method not allowed"});return;}
       const data=await readJsonBody(req);
+      if(pathname.endsWith("/invite")) {
+        const invite=await transaction(client=>renewMarketerInvite(client,String(data.marketerId||""),owner));
+        const result=await deliverMarketerInvitation({query},invite,{appBaseUrl:baseUrl()});
+        json(res,200,result);return;
+      }
       const result=await transaction(async client=>{
-        if(pathname.endsWith("/invite")) return renewMarketerInvite(client,String(data.marketerId||""),owner);
         if(pathname.endsWith("/review")) return reviewReferral(client,data,owner);
         if(pathname.endsWith("/commission")) return changeCommission(client,data,owner);
         const id=String(data.marketerId||""),status=String(data.status||"");

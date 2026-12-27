@@ -57,6 +57,40 @@ export async function sendStaffInvitation({
   });
 }
 
+export function marketerInvitationMessage({name,link,expiresAt}) {
+  const date = new Intl.DateTimeFormat("en-GB", {
+    dateStyle: "long", timeStyle: "short", timeZone: "Africa/Banjul",
+  }).format(new Date(expiresAt));
+  return {
+    subject: "Activate your Elegant Empire AI marketer account",
+    text: `Hello ${name},\n\nYou have been invited to join Elegant Empire AI's School Management Portal as a marketer. Use the secure link below to create your account or sign in with the invited email address.\n\n${link}\n\nYour private dashboard lets you record school referrals and track your commissions. The invitation is valid until ${date} (Gambia time) and can only be used once. If you were not expecting this invitation, please ignore this email.\n\nElegant Empire AI Studio`,
+    html: `<p>Hello ${escapeHtml(name)},</p><p>You have been invited to join Elegant Empire AI's School Management Portal as a marketer.</p><p><a href="${escapeHtml(link)}">Activate your marketer account</a></p><p>Create an account or sign in with the email address that received this invitation. Your private dashboard lets you record school referrals and track your commissions.</p><p>This secure, single-use link expires on ${escapeHtml(date)} (Gambia time). If you were not expecting this invitation, please ignore this email.</p><p>Elegant Empire AI Studio</p>`,
+  };
+}
+
+// Accept only a single mailbox; never interpret marketer input as an address list.
+export function validMarketerEmail(value) {
+  const email=String(value||"");
+  return email.length<=254 && /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(email)
+    && email.split("@")[0].length<=64;
+}
+export async function sendMarketerInvitation(details, transport=null) {
+  if(!validMarketerEmail(details.to)) throw Object.assign(new Error("Invalid marketer email"),{code:"EENVELOPE"});
+  const from=process.env.SMTP_FROM?.trim() || process.env.SMTP_USER?.trim();
+  let sender=transport;
+  if(!sender) {
+    let smtp;
+    try { smtp=config(); }
+    catch { throw Object.assign(new Error("SMTP is not configured"),{code:"SMTP_NOT_CONFIGURED"}); }
+    sender=nodemailer.createTransport({...smtp,requireTLS:!smtp.secure,connectionTimeout:15000,greetingTimeout:10000,socketTimeout:30000});
+  }
+  // Use an address object to make the single-recipient contract unambiguous.
+  const result=await sender.sendMail({from,to:{address:details.to},...marketerInvitationMessage(details)});
+  if(!result.accepted?.some(address=>String(address).toLowerCase()===details.to.toLowerCase()) || result.rejected?.length)
+    throw Object.assign(new Error("Marketer invitation recipient was not accepted"),{code:"EENVELOPE"});
+  return result;
+}
+
 export async function sendOnboardingRequest(request) {
   const transporter = nodemailer.createTransport(config());
   const from = process.env.SMTP_FROM?.trim() || process.env.SMTP_USER?.trim();
