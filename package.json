@@ -15,7 +15,7 @@
     "@neondatabase/auth": "0.7.0-beta",
     "esbuild": "^0.28.2",
     "jose": "^6.2.5",
-    "nodemailer": "^10.2.1",
+    "nodemailer": "^10.6.11",
     "pg": "^8.16.3"
   },
   "overrides": {
