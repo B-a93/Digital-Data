@@ -137,7 +137,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS platform_annual_receipt_reference_idx
   ON platform_subscription_payments(school_id,payment_method,payment_reference) WHERE quote_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS platform_quote_school_idx ON platform_subscription_quotes(school_id,ends_on DESC);
 
--- Marketers are independent authenticated accounts, not school staff.
+-- Marketer roles and school memberships are independent; they may share an authenticated user.
 CREATE TABLE IF NOT EXISTS platform_marketers (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   full_name text NOT NULL,
@@ -205,23 +205,6 @@ CREATE TABLE IF NOT EXISTS marketer_commission_refunds (
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE(commission_id,reference)
 );
--- Receipt insertion, not a quotation or tuition payment, creates exactly one earning.
--- No backfill: approved referrals accrue from future confirmed subscription receipts.
-CREATE OR REPLACE FUNCTION accrue_marketer_commission() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  INSERT INTO marketer_commissions(marketer_id,referral_id,source_payment_id,school_name,payment_date,received_bututs,rate_bps,earned_bututs)
-  SELECT r.marketer_id,r.id,NEW.id,COALESCE(r.official_school_name,r.school_name),NEW.paid_on,NEW.amount_bututs,1500,
-    round(NEW.amount_bututs::numeric * 1500 / 10000)::bigint
-  FROM marketer_referrals r
-  WHERE NEW.quote_id IS NOT NULL AND r.school_id=NEW.school_id AND r.status='approved'
-    AND r.reviewed_at<=clock_timestamp() AND NEW.paid_on>=r.reviewed_at::date
-  ON CONFLICT(source_payment_id) DO NOTHING;
-  RETURN NEW;
-END $$;
-DROP TRIGGER IF EXISTS accrue_marketer_commission_on_receipt ON platform_subscription_payments;
-CREATE TRIGGER accrue_marketer_commission_on_receipt AFTER INSERT ON platform_subscription_payments
-  FOR EACH ROW EXECUTE FUNCTION accrue_marketer_commission();
-
 CREATE TABLE IF NOT EXISTS school_data_deletions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   school_id uuid NOT NULL,
@@ -694,3 +677,47 @@ CREATE INDEX IF NOT EXISTS branch_comparison_group_idx ON school_branch_comparis
 -- Branch administrators use the existing verified staff invitation flow.
 ALTER TABLE staff_invitations DROP CONSTRAINT IF EXISTS staff_invitations_role_check;
 ALTER TABLE staff_invitations ADD CONSTRAINT staff_invitations_role_check CHECK (role IN ('teacher','finance','administrator'));
+
+-- A valid marketer can also have a school membership, but not earn commissions
+-- on any school (or linked branch) with which their account is affiliated.
+-- Check at approval AND receipt time, including pending school administrator invitations.
+CREATE OR REPLACE FUNCTION marketer_has_school_affiliation(p_marketer_id uuid,p_school_id uuid)
+RETURNS boolean LANGUAGE sql STABLE AS $$
+  WITH related_schools AS (
+    SELECT p_school_id AS school_id WHERE p_school_id IS NOT NULL
+    UNION
+    SELECT sibling.school_id FROM school_branch_members member
+      JOIN school_branch_members sibling ON sibling.group_id=member.group_id
+      WHERE member.school_id=p_school_id
+  )
+  SELECT EXISTS (
+    SELECT 1 FROM platform_marketers m
+    WHERE m.id=p_marketer_id AND (
+      EXISTS (SELECT 1 FROM school_users u JOIN related_schools r ON r.school_id=u.school_id
+        WHERE u.auth_user_id=m.auth_user_id)
+      OR EXISTS (SELECT 1 FROM school_onboarding o JOIN related_schools r ON r.school_id=o.school_id
+        WHERE lower(trim(o.administrator_email))=m.email)
+      OR EXISTS (SELECT 1 FROM staff_invitations i JOIN related_schools r ON r.school_id=i.school_id
+        WHERE lower(trim(i.email))=m.email AND i.role='administrator'
+          AND i.invitation_status IN ('sent','email_failed','accepted'))
+    )
+  );
+$$;
+
+-- Receipt insertion, not a quotation or tuition payment, creates exactly one earning.
+-- No backfill: approved referrals accrue from future confirmed subscription receipts.
+CREATE OR REPLACE FUNCTION accrue_marketer_commission() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO marketer_commissions(marketer_id,referral_id,source_payment_id,school_name,payment_date,received_bututs,rate_bps,earned_bututs)
+  SELECT r.marketer_id,r.id,NEW.id,COALESCE(r.official_school_name,r.school_name),NEW.paid_on,NEW.amount_bututs,1500,
+    round(NEW.amount_bututs::numeric * 1500 / 10000)::bigint
+  FROM marketer_referrals r
+  WHERE NEW.quote_id IS NOT NULL AND r.school_id=NEW.school_id AND r.status='approved'
+    AND r.reviewed_at<=clock_timestamp() AND NEW.paid_on>=r.reviewed_at::date
+    AND NOT marketer_has_school_affiliation(r.marketer_id,NEW.school_id)
+  ON CONFLICT(source_payment_id) DO NOTHING;
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS accrue_marketer_commission_on_receipt ON platform_subscription_payments;
+CREATE TRIGGER accrue_marketer_commission_on_receipt AFTER INSERT ON platform_subscription_payments
+  FOR EACH ROW EXECUTE FUNCTION accrue_marketer_commission();
